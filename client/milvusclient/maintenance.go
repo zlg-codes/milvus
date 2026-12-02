@@ -461,15 +461,6 @@ func parseOptimizeTargetSize(targetSize string) (int64, string, error) {
 	return mb, strconv.FormatInt(mb, 10) + "MB", nil
 }
 
-func isVectorFieldType(ft entity.FieldType) bool {
-	switch ft {
-	case entity.FieldTypeBinaryVector, entity.FieldTypeFloatVector, entity.FieldTypeFloat16Vector,
-		entity.FieldTypeBFloat16Vector, entity.FieldTypeSparseVector, entity.FieldTypeInt8Vector:
-		return true
-	}
-	return false
-}
-
 // waitInterval waits for the given interval, returning early if ctx is done.
 func waitInterval(ctx context.Context, interval time.Duration) error {
 	timer := time.NewTimer(interval)
@@ -533,7 +524,7 @@ func (t *OptimizeTask) Await(ctx context.Context) error {
 
 	vectorFields := make([]string, 0, len(coll.Schema.Fields))
 	for _, field := range coll.Schema.Fields {
-		if isVectorFieldType(field.DataType) {
+		if field.DataType.IsVectorType() {
 			vectorFields = append(vectorFields, field.Name)
 		}
 	}
