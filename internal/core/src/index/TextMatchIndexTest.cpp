@@ -455,7 +455,7 @@ TEST(TextMatch, StructSourceRejectsUnknownMissingRowPositions) {
     auto payload = std::make_shared<storage::PayloadReader>(data);
     storage::InsertData insert(payload);
     insert.SetFieldDataMeta(ctx.fieldDataMeta);
-    const auto bytes = insert.Serialize(storage::StorageType::Remote);
+    auto bytes = insert.Serialize(storage::StorageType::Remote);
     const auto path = TestRemotePath + "/partial_struct_text/1007/1";
     ctx.chunkManagerPtr->Write(path, bytes.data(), bytes.size());
     auto manager = std::make_shared<storage::MemFileManagerImpl>(ctx);
