@@ -994,6 +994,17 @@ class PhyUnaryRangeFilterExpr : public SegmentExpr {
         return true;
     }
 
+    int64_t
+    GrowingTextCoveredRowEnd() const override {
+        if (IsTextIndexOpType(expr_->op_type_) &&
+            segment_->type() == SegmentType::Growing &&
+            exec_path_ready_.load(std::memory_order_acquire) &&
+            text_reader_ != nullptr) {
+            return selected_covered_row_end_;
+        }
+        return std::numeric_limits<int64_t>::max();
+    }
+
     std::shared_ptr<const milvus::expr::UnaryRangeFilterExpr>
     GetLogicalExpr() {
         return expr_;

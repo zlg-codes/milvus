@@ -1829,7 +1829,7 @@ detail::VisitFieldDataFromStorageV2Paged(
         // selected row groups. LoadWithStrategy publishes blocks in row-group
         // order, regardless of the order in which its worker tasks finish.
         auto field_schema = reader->schema()->field(col_offset)->Copy();
-        if (data_type == DataType::ARRAY &&
+        if (!array_type.has_value() && data_type == DataType::ARRAY &&
             field_schema->type()->id() == arrow::Type::LIST) {
             const auto outer =
                 std::static_pointer_cast<arrow::ListType>(field_schema->type());
