@@ -58,7 +58,7 @@ class TextMatchIndex : public InvertedIndexTantivy<std::string> {
     int64_t
     Count() override;
 
-    TargetBitmap
+    const TargetBitmap
     IsNull() override;
 
     TargetBitmap
