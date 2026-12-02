@@ -6234,8 +6234,11 @@ func TestArrayTextMatchOperand(t *testing.T) {
 	field := schema.StructArrayFields[0].Fields[0]
 	field.ElementNullable = true
 	field.TypeParams = []*commonpb.KeyValuePair{{Key: common.EnableMatchKey, Value: "true"}, {Key: common.EnableAnalyzerKey, Value: "true"}}
-	tags := &schemapb.FieldSchema{FieldID: 952, Name: "tags", DataType: schemapb.DataType_Array,
-		ElementType: schemapb.DataType_VarChar, ElementNullable: true, TypeParams: field.TypeParams}
+	field.TypeParams = append(field.TypeParams, &commonpb.KeyValuePair{Key: common.StructSubFieldTextMatchKey, Value: "true"})
+	tags := &schemapb.FieldSchema{
+		FieldID: 952, Name: "tags", DataType: schemapb.DataType_Array,
+		ElementType: schemapb.DataType_VarChar, ElementNullable: true, TypeParams: field.TypeParams[:2],
+	}
 	schema.Fields = append(schema.Fields, tags)
 	helper, err := typeutil.CreateSchemaHelper(schema)
 	require.NoError(t, err)
@@ -6277,6 +6280,11 @@ func TestArrayTextMatchOperand(t *testing.T) {
 	disabled := newTestSchemaHelper(t)
 	_, err = ParseExpr(disabled, `ELEMENT_FILTER(struct_array, TEXT_MATCH($[sub_str], "x"))`, nil)
 	require.ErrorContains(t, err, "does not enable match")
+	field.TypeParams = field.TypeParams[:2]
+	legacyHelper, err := typeutil.CreateSchemaHelper(schema)
+	require.NoError(t, err)
+	_, err = ParseExpr(legacyHelper, `MATCH_ANY(struct_array, TEXT_MATCH($[sub_str], "x"))`, nil)
+	require.ErrorContains(t, err, "does not enable match", "formerly ignored flags do not activate legacy children")
 }
 
 func TestElementConstantsOnFlattenedStruct(t *testing.T) {
@@ -6314,8 +6322,10 @@ func TestElementBooleanPredicates(t *testing.T) {
 				case "MATCH_LEAST", "MATCH_MOST", "MATCH_EXACT":
 					threshold = ", threshold=1"
 				}
-				for _, child := range []string{"TRUE", "FALSE", "1 == 2", "FALSE && " + comparison, "FALSE || " + comparison,
-					comparison + " && " + target.field + ` == "york"`} {
+				for _, child := range []string{
+					"TRUE", "FALSE", "1 == 2", "FALSE && " + comparison, "FALSE || " + comparison,
+					comparison + " && " + target.field + ` == "york"`,
+				} {
 					dsl := fmt.Sprintf("%s(%s, %s%s)", op, target.name, child, threshold)
 					expr, err := ParseExpr(helper, dsl, nil)
 					require.NoError(t, err, dsl)
@@ -6353,8 +6363,10 @@ func TestElementPredicateRewrite(t *testing.T) {
 	schema := newTestSchema(false)
 	sub := schema.StructArrayFields[0].Fields[0]
 	sub.ElementNullable = true
-	tags := &schemapb.FieldSchema{FieldID: 952, Name: "tags", DataType: schemapb.DataType_Array,
-		ElementType: schemapb.DataType_VarChar, Nullable: true, ElementNullable: true}
+	tags := &schemapb.FieldSchema{
+		FieldID: 952, Name: "tags", DataType: schemapb.DataType_Array,
+		ElementType: schemapb.DataType_VarChar, Nullable: true, ElementNullable: true,
+	}
 	schema.Fields = append(schema.Fields, tags, &schemapb.FieldSchema{
 		FieldID: 953, Name: "weights", DataType: schemapb.DataType_Array, ElementType: schemapb.DataType_Float,
 	})

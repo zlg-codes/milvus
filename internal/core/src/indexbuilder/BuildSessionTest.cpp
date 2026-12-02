@@ -397,6 +397,11 @@ TEST_P(ArrayTextBuildSessionTest, RoundTripsElementDocuments) {
         parameter->set_key(key);
         parameter->set_value("true");
     }
+    if (!GetParam()) {
+        auto* marker = schema->add_type_params();
+        marker->set_key("__struct_sub_field_text_match__");
+        marker->set_value("true");
+    }
     info.add_insert_files(InsertPath());
     // DataNode requests the text family through the generic scalar build API.
     auto* text_param = info.add_index_params();
@@ -438,6 +443,8 @@ TEST_P(ArrayTextBuildSessionTest, RoundTripsElementDocuments) {
          {INDEX_NUM_ROWS_KEY, info.num_rows()}});
     auto reader = loader.CreateIndex(nullptr)->CreateReader(nullptr);
     ASSERT_EQ(reader->Count(), 5);
+    EXPECT_EQ(reader->CoordDomain(), index::Domain::Element);
+    EXPECT_TRUE(reader->Caps().nested);
     const auto& text = dynamic_cast<const index::ITextMatchReader&>(*reader);
     const auto hits = text.PhraseMatchQuery("new york", 50);
     ASSERT_EQ(hits.size(), 5);
@@ -449,6 +456,42 @@ TEST_P(ArrayTextBuildSessionTest, RoundTripsElementDocuments) {
 INSTANTIATE_TEST_SUITE_P(FieldShapes,
                          ArrayTextBuildSessionTest,
                          ::testing::Bool());
+
+TEST_F(BuildSessionTest, StructTextRejectsUnknownMissingRowPositions) {
+    auto info =
+        BuildInfo(schemapb::DataType::Array, index::INVERTED_INDEX_TYPE, 4, 3);
+    auto* schema = info.mutable_field_schema();
+    schema->set_name("reviews[body]");
+    schema->set_element_type(schemapb::DataType::VarChar);
+    schema->set_nullable(true);
+    for (const auto* key : {"enable_analyzer",
+                            "enable_match",
+                            "__struct_sub_field_text_match__"}) {
+        auto* param = schema->add_type_params();
+        param->set_key(key);
+        param->set_value("true");
+    }
+    info.add_insert_files(InsertPath());
+    auto prepared = AdaptBuildIndexInfo(info, BuildPurpose::TextIndex);
+    std::vector<Array> rows;
+    for (const auto* value : {"first", "last"}) {
+        ScalarFieldProto array;
+        array.mutable_string_data()->add_data(value);
+        rows.emplace_back(array);
+    }
+    auto data = std::make_shared<FieldData<Array>>(DataType::ARRAY, true);
+    const uint8_t valid = 0b11;
+    data->FillFieldData(rows.data(), &valid, rows.size(), 0);
+    WriteInsert(prepared.file_manager_context, data);
+    BuildSession session(std::move(prepared.request),
+                         prepared.file_manager_context);
+    try {
+        session.BuildFromSource();
+        FAIL() << "partial struct text input must not be prefix padded";
+    } catch (const SegcoreError& error) {
+        EXPECT_EQ(error.get_error_code(), DataFormatBroken);
+    }
+}
 
 TEST_F(BuildSessionTest, EmptyNestedSourceSkipsPersistence) {
     constexpr int64_t row_count = 8;

@@ -275,14 +275,17 @@ GrowingIndexSet::StageAppender(const FieldMeta& field_meta,
         const auto analyzer_params = field_meta.get_analyzer_params();
         return Appender(
             field_meta.get_id(),
-            index::ReaderCaps{.text_match = true},
+            index::ReaderCaps{.text_match = true,
+                              .nested = field_meta.is_varchar_array()},
             std::make_unique<index::TantivyGrowingTextIndex>(
                 unique_id.c_str(),
                 "milvus_tokenizer",
                 analyzer_params.c_str(),
                 field_meta.is_varchar_array() ? DataType::VARCHAR
                                               : field_meta.get_data_type(),
-                kGrowingTextCommitIntervalMs));
+                kGrowingTextCommitIntervalMs,
+                field_meta.is_varchar_array() ? index::Domain::Element
+                                              : index::Domain::Row));
     }
 
     if (field_meta.get_data_type() == DataType::GEOMETRY &&

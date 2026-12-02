@@ -565,6 +565,9 @@ func ValidateFieldAutoID(coll *schemapb.CollectionSchema) error {
 }
 
 func ValidateField(field *schemapb.FieldSchema, schema *schemapb.CollectionSchema) error {
+	if err := schemautil.RejectInternalFieldTypeParams(field); err != nil {
+		return err
+	}
 	// validate field name
 	var err error
 	if err := validateFieldName(field.Name); err != nil {

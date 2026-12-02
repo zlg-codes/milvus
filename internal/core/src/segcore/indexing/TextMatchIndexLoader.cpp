@@ -111,8 +111,8 @@ TextMatchIndexLoader::TextMatchIndexLoader(
     }
     config_["field_type"] = static_cast<int32_t>(value_type);
     config_["value_type"] = static_cast<int32_t>(value_type);
-    config_["nested"] = false;
-    config_["is_nested"] = false;
+    config_["nested"] = elements;
+    config_["is_nested"] = elements;
     config_["analyzer_name"] = "milvus_tokenizer";
     config_["analyzer_params"] = load_info_.analyzer_params;
     config_[milvus::index::ENABLE_MMAP] = load_info_.enable_mmap;

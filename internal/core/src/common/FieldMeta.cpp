@@ -24,6 +24,7 @@
 #include "common/Common.h"
 #include "common/SystemProperty.h"
 #include "common/Types.h"
+#include "common/Utils.h"
 #include "common/protobuf_utils.h"
 #include "fmt/core.h"
 #include "pb/common.pb.h"
@@ -180,6 +181,11 @@ FieldMeta::is_varchar_array() const {
 }
 
 bool
+FieldMeta::is_struct_varchar() const {
+    return is_varchar_array() && IsStructSubField(data_->name_.get());
+}
+
+bool
 FieldMeta::enable_match() const {
     if (is_varchar_array()) {
         return enable_analyzer() &&
@@ -197,7 +203,11 @@ FieldMeta::enable_match() const {
 bool
 FieldMeta::enable_analyzer() const {
     if (is_varchar_array()) {
-        return ArrayTextFlag(data_->array_type_params_, "enable_analyzer");
+        const auto& params = data_->array_type_params_;
+        const auto marker = params.find("__struct_sub_field_text_match__");
+        return (!is_struct_varchar() ||
+                (marker != params.end() && marker->second == "true")) &&
+               ArrayTextFlag(params, "enable_analyzer");
     }
     if (!IsStringDataType(data_->type_)) {
         return false;

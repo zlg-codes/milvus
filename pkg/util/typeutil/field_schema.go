@@ -44,7 +44,17 @@ func (h *FieldSchemaHelper) GetDim() (int64, error) {
 
 func supportsTextAnalysis(field *schemapb.FieldSchema) bool {
 	return IsStringType(field.GetDataType()) || (field.GetDataType() == schemapb.DataType_Array &&
-		field.GetElementType() == schemapb.DataType_VarChar)
+		field.GetElementType() == schemapb.DataType_VarChar &&
+		(!IsStructSubField(field.GetName()) || hasStructTextMatchMarker(field)))
+}
+
+func hasStructTextMatchMarker(field *schemapb.FieldSchema) bool {
+	for _, param := range field.GetTypeParams() {
+		if param.GetKey() == common.StructSubFieldTextMatchKey {
+			return param.GetValue() == "true"
+		}
+	}
+	return false
 }
 
 // IsTextMatchEnabled reports whether the field enables text matching.

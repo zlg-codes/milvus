@@ -52,9 +52,12 @@ func TestValidateStructSubFieldsTextMatch(t *testing.T) {
 	require.False(t, BuildTextStats(tags)) // Old schemas may contain only enable_match.
 	enabled := varcharArray(match, analyzer)
 	require.NoError(t, ValidateStructSubFieldsTextMatch(newStruct(enabled)))
+	require.False(t, BuildTextStats(enabled), "legacy flags are inactive without DDL admission")
+	MarkStructSubFieldTextMatch(enabled)
+	MarkStructSubFieldTextMatch(enabled)
 	require.True(t, BuildTextStats(enabled))
 	MarkAddedStructSubField(enabled)
-	require.False(t, BuildTextStats(enabled))
+	require.True(t, BuildTextStats(enabled), "added children also need per-segment text statistics")
 	require.NoError(t, ValidateStructSubFieldsTextMatch(newStruct(varcharArray(analyzer))))
 	err := ValidateStructSubFieldsTextMatch(newStruct(varcharArray(match)))
 	require.ErrorIs(t, err, merr.ErrParameterInvalid)
@@ -77,4 +80,33 @@ func TestValidateStructSubFieldsTextMatch(t *testing.T) {
 		},
 	}
 	require.ErrorContains(t, ValidateStructSubFieldsTextMatch(newStruct(nested)), "enable_analyzer is not supported on struct sub-field s[tags]")
+}
+
+func TestStructTextMatchMarkerBoundary(t *testing.T) {
+	for _, dataType := range []schemapb.DataType{schemapb.DataType_VarChar, schemapb.DataType_Int64} {
+		for _, value := range []string{"true", "false", "invalid"} {
+			field := &schemapb.FieldSchema{
+				Name: "body", DataType: schemapb.DataType_Array, ElementType: dataType,
+				TypeParams: []*commonpb.KeyValuePair{{Key: common.StructSubFieldTextMatchKey, Value: value}},
+			}
+			require.ErrorIs(t, RejectInternalFieldTypeParams(field), merr.ErrParameterInvalid)
+			require.ErrorIs(t, RejectInternalFieldTypeParamKeys(field.GetName(), common.StructSubFieldTextMatchKey), merr.ErrParameterInvalid)
+			require.Empty(t, StripInternalStructSubFieldParams(field.GetTypeParams()))
+			parents := []*schemapb.StructArrayFieldSchema{{Name: "reviews", Fields: []*schemapb.FieldSchema{field}}}
+			err := ValidateRestoredStructSubFieldTextMatch(parents)
+			if dataType == schemapb.DataType_VarChar && value == "true" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, merr.ErrParameterInvalid)
+			}
+		}
+	}
+	legacy := &schemapb.FieldSchema{
+		Name: "body", DataType: schemapb.DataType_Array, ElementType: schemapb.DataType_VarChar,
+		TypeParams: []*commonpb.KeyValuePair{{Key: common.EnableMatchKey, Value: "invalid"}, {Key: common.EnableAnalyzerKey, Value: "invalid"}, {Key: common.AnalyzerParamKey, Value: "invalid"}},
+	}
+	require.NoError(t, ValidateRestoredStructSubFieldTextMatch([]*schemapb.StructArrayFieldSchema{{Fields: []*schemapb.FieldSchema{legacy}}}))
+	require.False(t, BuildTextStats(legacy))
+	nested := &schemapb.FieldSchema{Name: "nested", TypeSchema: &schemapb.TypeSchema{TypeParams: []*commonpb.KeyValuePair{{Key: common.StructSubFieldTextMatchKey, Value: "true"}}}}
+	require.ErrorIs(t, RejectInternalFieldTypeParams(nested), merr.ErrParameterInvalid)
 }

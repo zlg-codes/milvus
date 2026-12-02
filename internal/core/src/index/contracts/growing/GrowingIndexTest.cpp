@@ -299,6 +299,48 @@ TEST(GrowingIndexContractTest, RejectedPublicationKeepsCurrentGeneration) {
     EXPECT_NE(&after.Reader(), &current.Reader());
 }
 
+TEST(GrowingIndexContractTest, TextElementCountIsIndependentOfRowCoverage) {
+    TantivyGrowingTextIndex owner("contract-growing-struct-text",
+                                  "milvus_tokenizer",
+                                  "{}",
+                                  DataType::VARCHAR,
+                                  1000000,
+                                  Domain::Element);
+    const std::array<std::string_view, 3> values{"new", "new york", "ignored"};
+    const std::array<bool, 3> valid{true, true, false};
+    owner.Append(0, TextBatch{2, values.data(), valid.data(), values.size()});
+    owner.Flush();
+
+    auto pin = owner.PinSnapshot();
+    ASSERT_TRUE(static_cast<bool>(pin));
+    EXPECT_EQ(pin.CoveredRowEnd(), 2);
+    EXPECT_EQ(pin.Reader().Count(), 3);
+    EXPECT_EQ(pin.Reader().CoordDomain(), Domain::Element);
+    EXPECT_TRUE(pin.Reader().Caps().nested);
+    const auto& text = dynamic_cast<const ITextMatchReader&>(pin.Reader());
+    auto hits = text.PhraseMatchQuery("new york", 99);
+    ASSERT_EQ(hits.size(), 3);
+    EXPECT_FALSE(hits[0]);
+    EXPECT_TRUE(hits[1]);
+    EXPECT_FALSE(hits[2]);
+    const auto& nulls = dynamic_cast<const INullReader&>(pin.Reader());
+    auto is_null = nulls.IsNull();
+    ASSERT_EQ(is_null.size(), 3);
+    EXPECT_FALSE(is_null[0]);
+    EXPECT_FALSE(is_null[1]);
+    EXPECT_TRUE(is_null[2]);
+
+    // A complete row can contribute no documents.
+    owner.Append(2, TextBatch{1, nullptr, nullptr, 0});
+    owner.Flush();
+    auto next = owner.PinSnapshot();
+    EXPECT_EQ(next.CoveredRowEnd(), 3);
+    EXPECT_EQ(next.Reader().Count(), 3);
+    EXPECT_EQ(next.Reader().CoordDomain(), Domain::Element);
+    EXPECT_TRUE(next.Reader().Caps().nested);
+    EXPECT_EQ(pin.CoveredRowEnd(), 2);
+}
+
 TEST(GrowingIndexContractTest, AppendOwnsInputAndFlushPublishesCompletePrefix) {
     TantivyGrowingTextIndex owner("contract-growing-text",
                                   "milvus_tokenizer",

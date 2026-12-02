@@ -522,6 +522,11 @@ const (
 	// internal/util/schemautil/struct_subfield_origin.go.
 	StructSubFieldAddedKey = "__struct_sub_field_added__"
 
+	// StructSubFieldTextMatchKey marks a VarChar struct child admitted with text
+	// analysis support. Unmarked stored children retain their historical behavior.
+	// RootCoord writes it on new DDL only; public schemas cannot supply it.
+	StructSubFieldTextMatchKey = "__struct_sub_field_text_match__"
+
 	// LegacyRowDomainKey marks StructArray scalar sub-field indexes built
 	// under 2.6 row-domain semantics so 3.0+ skips loading and rebuilds them.
 	LegacyRowDomainKey = "legacy_row_domain"

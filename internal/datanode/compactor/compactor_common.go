@@ -102,16 +102,33 @@ func createTextIndex(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
+	textFields := lo.Filter(typeutil.GetAllFieldSchemas(plan.GetSchema()), func(field *schemapb.FieldSchema, _ int) bool {
+		return schemautil.BuildTextStats(field)
+	})
+	missingFields, err := util.MissingStructTextIndexFields(ctx, plan.GetSchema(), util.TextIndexSource{
+		StorageVersion: storageVersion, Manifest: segment.GetManifest(), InsertLogs: segment.GetInsertLogs(),
+		StorageConfig: compactionParams.StorageConfig, CollectionID: collectionID, PartitionID: partitionID, SegmentID: segmentID,
+		PluginContext: pluginContext,
+	})
+	if err != nil {
+		return nil, err
+	}
 
 	var (
 		mu            sync.Mutex
 		textIndexLogs = make(map[int64]*datapb.TextIndexStats)
 	)
+	for fieldID := range missingFields {
+		textIndexLogs[fieldID] = &datapb.TextIndexStats{
+			FieldID: fieldID, BuildID: taskID, AllRowsNull: true,
+			CurrentScalarIndexVersion: common.ClampScalarIndexVersion(plan.GetCurrentScalarIndexVersion()),
+		}
+	}
 
 	eg, egCtx := errgroup.WithContext(ctx)
 
 	var analyzerExtraInfo string
-	if len(plan.GetFileResources()) > 0 && fileresource.GlobalFileManager.Mode() == fileresource.RefMode {
+	if len(missingFields) < len(textFields) && len(plan.GetFileResources()) > 0 && fileresource.GlobalFileManager.Mode() == fileresource.RefMode {
 		err := fileresource.GlobalFileManager.Download(ctx, cm, plan.GetFileResources()...)
 		if err != nil {
 			return nil, err
@@ -123,9 +140,9 @@ func createTextIndex(ctx context.Context,
 		}
 	}
 
-	for _, field := range typeutil.GetAllFieldSchemas(plan.GetSchema()) {
+	for _, field := range textFields {
 		field := field
-		if !schemautil.BuildTextStats(field) {
+		if _, missing := missingFields[field.GetFieldID()]; missing {
 			continue
 		}
 		log.Info(ctx, "field enable match, ready to create text index", mlog.Int64("field id", field.GetFieldID()))

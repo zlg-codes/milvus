@@ -38,6 +38,7 @@ import (
 	mockrootcoord "github.com/milvus-io/milvus/internal/rootcoord/mocks"
 	"github.com/milvus-io/milvus/internal/snapshotio"
 	"github.com/milvus-io/milvus/internal/storagev2/packed"
+	"github.com/milvus-io/milvus/internal/util/schemautil"
 	"github.com/milvus-io/milvus/pkg/v3/common"
 	"github.com/milvus-io/milvus/pkg/v3/proto/datapb"
 	"github.com/milvus-io/milvus/pkg/v3/proto/indexpb"
@@ -3475,6 +3476,58 @@ func Test_createCollectionTask_prepareSchema_structSubFieldTextMatch(t *testing.
 			}
 		})
 	}
+	t.Run("restore binds bare child to its parent", func(t *testing.T) {
+		task := buildTask(common.EnableAnalyzerKey, true)
+		child := task.body.CollectionSchema.StructArrayFields[0].Fields[0]
+		child.Name = "tag"
+		child.TypeParams = append(child.TypeParams,
+			&commonpb.KeyValuePair{Key: common.EnableMatchKey, Value: "true"},
+			&commonpb.KeyValuePair{Key: common.AnalyzerParamKey, Value: "invalid legacy analyzer"})
+		require.NoError(t, task.prepareSchema(context.TODO()))
+		require.Equal(t, "s[tag]", child.GetName())
+		require.False(t, typeutil.IsTextMatchEnabled(child))
+	})
+	t.Run("legacy analyzer metadata remains inactive", func(t *testing.T) {
+		task := buildTask(common.EnableMatchKey, true)
+		child := task.body.CollectionSchema.StructArrayFields[0].Fields[0]
+		child.TypeParams = append(child.TypeParams,
+			&commonpb.KeyValuePair{Key: common.EnableAnalyzerKey, Value: "true"},
+			&commonpb.KeyValuePair{Key: common.AnalyzerParamKey, Value: "invalid legacy analyzer"},
+			&commonpb.KeyValuePair{Key: "multi_analyzer_params", Value: "invalid legacy multi analyzer"})
+		before := proto.Clone(child)
+		require.NoError(t, task.prepareSchema(context.TODO()))
+		require.True(t, proto.Equal(before, child), "restoring does not migrate stored children")
+		require.False(t, typeutil.IsTextMatchEnabled(child))
+		require.False(t, typeutil.CreateFieldSchemaHelper(child).EnableAnalyzer())
+	})
+	t.Run("new child gets trusted admission", func(t *testing.T) {
+		task := buildTask(common.EnableAnalyzerKey, false)
+		child := task.body.CollectionSchema.StructArrayFields[0].Fields[0]
+		child.TypeParams = append(child.TypeParams, &commonpb.KeyValuePair{Key: common.EnableMatchKey, Value: "true"})
+		require.NoError(t, task.prepareSchema(context.TODO()))
+		require.True(t, typeutil.IsTextMatchEnabled(child))
+	})
+	for _, preserve := range []bool{false, true} {
+		t.Run(fmt.Sprintf("public marker rejected preserve=%t", preserve), func(t *testing.T) {
+			task := buildTask(common.EnableAnalyzerKey, preserve)
+			child := task.body.CollectionSchema.StructArrayFields[0].Fields[0]
+			schemautil.MarkStructSubFieldTextMatch(child)
+			err := task.prepareSchema(context.TODO())
+			require.ErrorIs(t, err, merr.ErrParameterInvalid)
+			require.ErrorContains(t, err, common.StructSubFieldTextMatchKey)
+		})
+	}
+	t.Run("snapshot preserves admitted child", func(t *testing.T) {
+		task := buildTask(common.EnableAnalyzerKey, true)
+		task.allowInternalStructSubFieldParams = true
+		child := task.body.CollectionSchema.StructArrayFields[0].Fields[0]
+		child.TypeParams = append(child.TypeParams, &commonpb.KeyValuePair{Key: common.EnableMatchKey, Value: "true"})
+		schemautil.MarkStructSubFieldTextMatch(child)
+		before := proto.Clone(child)
+		require.NoError(t, task.prepareSchema(context.TODO()))
+		require.True(t, proto.Equal(before, child))
+		require.True(t, typeutil.IsTextMatchEnabled(child))
+	})
 }
 
 func TestPrepareSchemaOrdinaryExternalStruct(t *testing.T) {
