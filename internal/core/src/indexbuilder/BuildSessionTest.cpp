@@ -430,6 +430,8 @@ TEST_F(BuildSessionTest, StructTextRoundTripsElementDocuments) {
          {INDEX_NUM_ROWS_KEY, info.num_rows()}});
     auto reader = loader.CreateIndex(nullptr)->CreateReader(nullptr);
     ASSERT_EQ(reader->Count(), 5);
+    EXPECT_EQ(reader->CoordDomain(), index::Domain::Element);
+    EXPECT_TRUE(reader->Caps().nested);
     const auto& text = dynamic_cast<const index::ITextMatchReader&>(*reader);
     const auto hits = text.PhraseMatchQuery("new york", 50);
     ASSERT_EQ(hits.size(), 5);

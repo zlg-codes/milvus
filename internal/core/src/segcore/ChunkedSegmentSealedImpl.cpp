@@ -6379,10 +6379,11 @@ ChunkedSegmentSealedImpl::CreateTextIndexWithSchema(
 
     auto artifact = std::move(builder).Finish(document_count);
     auto storage = std::move(*artifact).IntoStorage();
-    const index::IndexMetadata metadata{index::ReaderCaps{.text_match = true},
-                                        index::Domain::Row,
-                                        storage->value_type_,
-                                        storage->count_};
+    const index::IndexMetadata metadata{
+        index::ReaderCaps{.text_match = true, .nested = elements},
+        elements ? index::Domain::Element : index::Domain::Row,
+        storage->value_type_,
+        storage->count_};
     auto load_info = CaptureLoadInfoSnapshot();
     auto translator = std::make_unique<CompletedTextStorageTranslator>(
         std::move(storage),

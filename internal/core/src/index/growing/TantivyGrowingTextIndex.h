@@ -42,7 +42,8 @@ class TantivyGrowingTextIndex final : public IGrowingIndex,
                             const char* analyzer_name,
                             const char* analyzer_params,
                             DataType value_type,
-                            int64_t commit_interval_in_ms);
+                            int64_t commit_interval_in_ms,
+                            Domain domain = Domain::Row);
 
     ~TantivyGrowingTextIndex() override = default;
 
@@ -87,6 +88,7 @@ class TantivyGrowingTextIndex final : public IGrowingIndex,
     std::shared_ptr<milvus::tantivy::TantivyIndexWrapper> writer_;
     GrowingCommitPolicy commit_policy_;
     DataType value_type_{DataType::NONE};
+    const Domain domain_;
 
     std::vector<OwnedBatch> uncommitted_;
     SharedValidityBitmap validity_;
