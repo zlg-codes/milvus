@@ -2584,8 +2584,8 @@ CacheRawDataAndFillMissing(const MemFileManagerImplPtr& file_manager,
     }
 
     const auto& field_schema = file_manager->GetFieldDataMeta().field_schema;
-    if (index::GetValueFromConfigOrFallback<bool>(
-            config, "is_text_match", false) &&
+    if (index::GetValueFromConfig<bool>(config, "is_text_match")
+            .value_or(false) &&
         field_schema.data_type() == proto::schema::DataType::Array &&
         IsStructSubField(field_schema.name()) && lack_binlog_rows != 0) {
         ThrowInfo(DataFormatBroken,
