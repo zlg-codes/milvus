@@ -98,6 +98,7 @@ Follow-up batches (tracked in issue #56297): `Optimize`,
 ## Implementation Status
 
 - [x] `Client.FlushAll` + `FlushAllTask` + `Client.GetFlushAllState` (PR #56298)
+- [x] `Client.Optimize` + `OptimizeTask` (PR #56298)
 - [ ] Follow-up interfaces tracked in issue #56297
 
 ## Test Plan
