@@ -134,10 +134,12 @@ func TestCompactionTextIndexUsesOutputPhysicalFields(t *testing.T) {
 		t.Run(fmt.Sprintf("present=%t", present), func(t *testing.T) {
 			schema := textMatchSchema(201)
 			child := schema.Fields[0]
+			child.Name = "s[text_field]"
 			child.DataType = schemapb.DataType_Array
 			child.ElementType = schemapb.DataType_VarChar
 			child.ElementNullable = true
 			child.TypeParams = append(child.GetTypeParams(),
+				&commonpb.KeyValuePair{Key: common.EnableAnalyzerKey, Value: "true"},
 				&commonpb.KeyValuePair{Key: common.StructSubFieldTextMatchKey, Value: "true"},
 				&commonpb.KeyValuePair{Key: common.StructSubFieldAddedKey, Value: "true"})
 			schema.Fields = nil
