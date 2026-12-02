@@ -398,6 +398,73 @@ func (s *MaintenanceSuite) TestGetFlushAllState() {
 	})
 }
 
+func (s *MaintenanceSuite) TestOptimize() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	collectionName := fmt.Sprintf("coll_%s", s.randString(6))
+	schema := entity.NewSchema().WithName(collectionName).
+		WithField(entity.NewField().WithName("id").WithDataType(entity.FieldTypeInt64).WithIsPrimaryKey(true)).
+		WithField(entity.NewField().WithName("vector").WithDataType(entity.FieldTypeFloatVector).WithDim(8))
+
+	s.Run("invalid target size", func() {
+		_, err := s.client.Optimize(ctx, NewOptimizeOption(collectionName).WithTargetSize("10x"))
+		s.Error(err)
+	})
+
+	s.Run("success", func() {
+		s.resetMock()
+		s.setupDescribeCollection(collectionName, schema)
+		s.mock.EXPECT().DescribeIndex(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req *milvuspb.DescribeIndexRequest) (*milvuspb.DescribeIndexResponse, error) {
+			return &milvuspb.DescribeIndexResponse{
+				Status: merr.Success(),
+				IndexDescriptions: []*milvuspb.IndexDescription{
+					{FieldName: "vector", IndexName: "vector_idx", State: commonpb.IndexState_Finished},
+				},
+			}, nil
+		})
+		s.mock.EXPECT().ManualCompaction(mock.Anything, mock.Anything).Return(&milvuspb.ManualCompactionResponse{
+			Status:       merr.Success(),
+			CompactionID: 42,
+		}, nil).Once()
+		s.mock.EXPECT().GetCompactionState(mock.Anything, mock.Anything).Return(&milvuspb.GetCompactionStateResponse{
+			Status: merr.Success(),
+			State:  commonpb.CompactionState_Completed,
+		}, nil).Once()
+		s.mock.EXPECT().GetLoadState(mock.Anything, mock.Anything).Return(&milvuspb.GetLoadStateResponse{
+			Status: merr.Success(),
+			State:  commonpb.LoadState_LoadStateLoaded,
+		}, nil).Once()
+		s.mock.EXPECT().LoadCollection(mock.Anything, mock.Anything).Return(&commonpb.Status{ErrorCode: commonpb.ErrorCode_Success}, nil).Once()
+		s.mock.EXPECT().GetLoadingProgress(mock.Anything, mock.Anything).Return(&milvuspb.GetLoadingProgressResponse{
+			Status:          merr.Success(),
+			RefreshProgress: 100,
+		}, nil).Once()
+
+		task, err := s.client.Optimize(ctx, NewOptimizeOption(collectionName).WithTargetSize("512MB"))
+		s.NoError(err)
+		s.NoError(task.Await(ctx))
+		s.EqualValues(42, task.GetCompactionID())
+	})
+
+	s.Run("index build failed", func() {
+		s.resetMock()
+		s.setupDescribeCollection(collectionName, schema)
+		s.mock.EXPECT().DescribeIndex(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req *milvuspb.DescribeIndexRequest) (*milvuspb.DescribeIndexResponse, error) {
+			return &milvuspb.DescribeIndexResponse{
+				Status: merr.Success(),
+				IndexDescriptions: []*milvuspb.IndexDescription{
+					{FieldName: "vector", IndexName: "vector_idx", State: commonpb.IndexState_Failed},
+				},
+			}, nil
+		})
+
+		task, err := s.client.Optimize(ctx, NewOptimizeOption(collectionName))
+		s.NoError(err)
+		s.Error(task.Await(ctx))
+	})
+}
+
 func (s *MaintenanceSuite) TestRefreshLoad() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

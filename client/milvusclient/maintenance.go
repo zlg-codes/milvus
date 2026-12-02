@@ -18,10 +18,15 @@ package milvusclient
 
 import (
 	"context"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
 
+	"github.com/milvus-io/milvus-proto/go-api/v3/commonpb"
 	"github.com/milvus-io/milvus-proto/go-api/v3/milvuspb"
 	"github.com/milvus-io/milvus-proto/go-api/v3/msgpb"
 	"github.com/milvus-io/milvus/client/v3/entity"
@@ -410,4 +415,225 @@ func (c *Client) GetCompactionState(ctx context.Context, option GetCompactionSta
 		return merr.CheckRPCCall(resp, err)
 	})
 	return status, err
+}
+
+var targetSizeRegex = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)$`)
+
+// parseOptimizeTargetSize parses a target segment size string ("512MB", "1GB",
+// "1.2gb") into whole MB, mirroring the pymilvus / C++ SDKs. An empty string
+// means the server default. The server interprets ManualCompactionRequest
+// TargetSize in MB.
+func parseOptimizeTargetSize(targetSize string) (int64, string, error) {
+	text := strings.TrimSpace(targetSize)
+	if text == "" {
+		return 0, "", nil
+	}
+	m := targetSizeRegex.FindStringSubmatch(text)
+	if m == nil {
+		return 0, "", merr.WrapErrParameterInvalidMsg("invalid target size: %s", targetSize)
+	}
+	num, err := strconv.ParseFloat(m[1], 64)
+	if err != nil || num <= 0 {
+		return 0, "", merr.WrapErrParameterInvalidMsg("invalid target size: %s", targetSize)
+	}
+	var multiplier float64
+	switch strings.ToUpper(m[2]) {
+	case "", "B":
+		multiplier = 1
+	case "KB":
+		multiplier = 1 << 10
+	case "MB":
+		multiplier = 1 << 20
+	case "GB":
+		multiplier = 1 << 30
+	case "TB":
+		multiplier = 1 << 40
+	case "PB":
+		multiplier = 1 << 50
+	default:
+		return 0, "", merr.WrapErrParameterInvalidMsg("invalid target size unit: %s", targetSize)
+	}
+	mb := int64(num * multiplier / (1 << 20))
+	if mb <= 0 {
+		return 0, "", merr.WrapErrParameterInvalidMsg("target size must be at least 1MB: %s", targetSize)
+	}
+	return mb, strconv.FormatInt(mb, 10) + "MB", nil
+}
+
+func isVectorFieldType(ft entity.FieldType) bool {
+	switch ft {
+	case entity.FieldTypeBinaryVector, entity.FieldTypeFloatVector, entity.FieldTypeFloat16Vector,
+		entity.FieldTypeBFloat16Vector, entity.FieldTypeSparseVector, entity.FieldTypeInt8Vector:
+		return true
+	}
+	return false
+}
+
+// waitInterval waits for the given interval, returning early if ctx is done.
+func waitInterval(ctx context.Context, interval time.Duration) error {
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// OptimizeTask tracks an optimize operation issued by Client.Optimize. Await
+// runs the whole orchestration: wait for vector indexes to build, force-merge
+// compaction with an optional target size, wait for compaction to complete,
+// wait for index rebuild, and refresh the collection load if it is loaded.
+type OptimizeTask struct {
+	client       *Client
+	collection   string
+	targetSizeMB int64
+	interval     time.Duration
+	compactionID int64
+}
+
+// Await runs the optimize orchestration to completion, polling every
+// CheckInterval, or until ctx is done.
+func (t *OptimizeTask) Await(ctx context.Context) error {
+	coll, err := t.client.DescribeCollection(ctx, NewDescribeCollectionOption(t.collection))
+	if err != nil {
+		return err
+	}
+
+	vectorFields := make([]string, 0, len(coll.Schema.Fields))
+	for _, field := range coll.Schema.Fields {
+		if isVectorFieldType(field.DataType) {
+			vectorFields = append(vectorFields, field.Name)
+		}
+	}
+
+	var indexNames []string
+	for _, field := range vectorFields {
+		names, err := t.client.ListIndexes(ctx, NewListIndexOption(t.collection).WithFieldName(field))
+		if err != nil {
+			return err
+		}
+		indexNames = append(indexNames, names...)
+	}
+
+	if err := t.waitIndexes(ctx, indexNames); err != nil {
+		return err
+	}
+
+	compactOpt := NewCompactOption(t.collection)
+	if t.targetSizeMB > 0 {
+		compactOpt = compactOpt.WithTargetSize(t.targetSizeMB)
+	}
+	compactionID, err := t.client.Compact(ctx, compactOpt)
+	if err != nil {
+		return err
+	}
+	t.compactionID = compactionID
+
+	if err := t.waitCompaction(ctx, compactionID); err != nil {
+		return err
+	}
+
+	if err := t.waitIndexes(ctx, indexNames); err != nil {
+		return err
+	}
+
+	loadState, err := t.client.GetLoadState(ctx, NewGetLoadStateOption(t.collection))
+	if err != nil {
+		return err
+	}
+	if loadState.State == entity.LoadStateLoaded {
+		loadTask, err := t.client.RefreshLoad(ctx, NewRefreshLoadOption(t.collection))
+		if err != nil {
+			return err
+		}
+		return loadTask.Await(ctx)
+	}
+	return nil
+}
+
+// GetCompactionID returns the compaction ID issued by the force-merge compact
+// step, once Await has completed.
+func (t *OptimizeTask) GetCompactionID() int64 {
+	return t.compactionID
+}
+
+// waitIndexes polls DescribeIndex for each index until it is FINISHED (or
+// NONE), failing if an index build reports FAILED.
+func (t *OptimizeTask) waitIndexes(ctx context.Context, indexNames []string) error {
+	for {
+		allFinished := true
+		for _, name := range indexNames {
+			desc, err := t.client.DescribeIndex(ctx, NewDescribeIndexOption(t.collection, name))
+			if err != nil {
+				return err
+			}
+			switch commonpb.IndexState(desc.State) {
+			case commonpb.IndexState_Failed:
+				return merr.WrapErrServiceInternal(fmt.Sprintf("index %s failed to build during optimize", name))
+			case commonpb.IndexState_Finished, commonpb.IndexState_IndexStateNone:
+			default:
+				allFinished = false
+			}
+		}
+		if allFinished {
+			return nil
+		}
+		if err := waitInterval(ctx, t.interval); err != nil {
+			return err
+		}
+	}
+}
+
+// waitCompaction polls GetCompactionState until the compaction COMPLETES,
+// failing if any plan failed.
+func (t *OptimizeTask) waitCompaction(ctx context.Context, compactionID int64) error {
+	for {
+		var state commonpb.CompactionState
+		var failedPlan int64
+		err := t.client.callService(func(milvusService milvuspb.MilvusServiceClient) error {
+			resp, err := milvusService.GetCompactionState(ctx, &milvuspb.GetCompactionStateRequest{
+				CompactionID: compactionID,
+			})
+			if err = merr.CheckRPCCall(resp, err); err != nil {
+				return err
+			}
+			state = resp.GetState()
+			failedPlan = resp.GetFailedPlanNo()
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if failedPlan > 0 {
+			return merr.WrapErrServiceInternal(fmt.Sprintf("compaction %d failed during optimize", compactionID))
+		}
+		if state == commonpb.CompactionState_Completed {
+			return nil
+		}
+		if err := waitInterval(ctx, t.interval); err != nil {
+			return err
+		}
+	}
+}
+
+// Optimize adjusts a collection's segment sizes for better query performance.
+// It waits for vector indexes to finish building, triggers a force-merge
+// compaction with an optional target size, waits for the compaction and the
+// index rebuild, and refreshes the collection load if it is loaded — matching
+// the pymilvus / Java / C++ SDKs' optimize orchestration. It returns an
+// OptimizeTask to await; the database is carried by the client's dbname
+// metadata header.
+func (c *Client) Optimize(ctx context.Context, option OptimizeOption, callOptions ...grpc.CallOption) (*OptimizeTask, error) {
+	targetSizeMB, _, err := parseOptimizeTargetSize(option.TargetSize())
+	if err != nil {
+		return nil, err
+	}
+	return &OptimizeTask{
+		client:       c,
+		collection:   option.CollectionName(),
+		targetSizeMB: targetSizeMB,
+		interval:     option.CheckInterval(),
+	}, nil
 }

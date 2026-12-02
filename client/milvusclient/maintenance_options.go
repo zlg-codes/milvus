@@ -306,11 +306,13 @@ type CompactOption interface {
 
 type compactOption struct {
 	collectionName string
+	targetSize     int64
 }
 
 func (opt *compactOption) Request() *milvuspb.ManualCompactionRequest {
 	return &milvuspb.ManualCompactionRequest{
 		CollectionName: opt.collectionName,
+		TargetSize:     opt.targetSize,
 	}
 }
 
@@ -318,6 +320,50 @@ func NewCompactOption(collectionName string) *compactOption {
 	return &compactOption{
 		collectionName: collectionName,
 	}
+}
+
+// WithTargetSize sets a target segment size in MB (0 = server default) for the
+// compaction. The server interprets ManualCompactionRequest.TargetSize in MB.
+func (opt *compactOption) WithTargetSize(targetSize int64) *compactOption {
+	opt.targetSize = targetSize
+	return opt
+}
+
+// OptimizeOption is the option for Client.Optimize.
+type OptimizeOption interface {
+	CollectionName() string
+	TargetSize() string
+	CheckInterval() time.Duration
+}
+
+type optimizeOption struct {
+	collectionName string
+	targetSize     string
+	interval       time.Duration
+}
+
+func (opt *optimizeOption) CollectionName() string { return opt.collectionName }
+
+func (opt *optimizeOption) TargetSize() string { return opt.targetSize }
+
+func (opt *optimizeOption) CheckInterval() time.Duration { return opt.interval }
+
+// NewOptimizeOption returns an OptimizeOption for the given collection. The
+// returned OptimizeTask awaits the whole optimize orchestration (wait for
+// indexes, force-merge compact, wait for compaction, wait for index rebuild,
+// refresh load) every CheckInterval (default 1s).
+func NewOptimizeOption(collectionName string) *optimizeOption {
+	return &optimizeOption{
+		collectionName: collectionName,
+		interval:       time.Second,
+	}
+}
+
+// WithTargetSize sets the target segment size as a string, e.g. "512MB", "1GB",
+// "1.2gb"; empty means the server default.
+func (opt *optimizeOption) WithTargetSize(targetSize string) *optimizeOption {
+	opt.targetSize = targetSize
+	return opt
 }
 
 type GetCompactionStateOption interface {
