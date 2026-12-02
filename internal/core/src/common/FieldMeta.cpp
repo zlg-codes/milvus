@@ -217,7 +217,7 @@ FieldMeta::get_analyzer_params() const {
             fmt::format("unsupported text index when not enable analyzer"));
     }
     return ParseTokenizerParams(is_struct_varchar() ? array_type_params_
-                                                   : string_info_->params);
+                                                    : string_info_->params);
 }
 
 milvus::proto::schema::FieldSchema

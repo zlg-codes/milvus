@@ -4907,11 +4907,8 @@ TEST_P(MatchExprStructText, QuantifiesTextDocumentsOnGrowingAndSealed) {
         } else {
             auto growing = CreateGrowingSegment(schema, empty_index_meta);
             growing->PreInsert(n);
-            growing->Insert(0,
-                            n,
-                            ids.data(),
-                            generated.timestamps_.data(),
-                            generated.raw_);
+            growing->Insert(
+                0, n, ids.data(), generated.timestamps_.data(), generated.raw_);
             segment = std::move(growing);
         }
         const std::vector<std::pair<std::string, std::vector<bool>>> cases{
