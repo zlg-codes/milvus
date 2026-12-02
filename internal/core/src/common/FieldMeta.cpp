@@ -198,7 +198,10 @@ FieldMeta::enable_match() const {
 bool
 FieldMeta::enable_analyzer() const {
     if (is_struct_varchar()) {
-        return ArrayTextFlag(array_type_params_, "enable_analyzer");
+        const auto marker =
+            array_type_params_.find("__struct_sub_field_text_match__");
+        return marker != array_type_params_.end() && marker->second == "true" &&
+               ArrayTextFlag(array_type_params_, "enable_analyzer");
     }
     if (!IsStringDataType(type_)) {
         return false;
@@ -217,7 +220,7 @@ FieldMeta::get_analyzer_params() const {
             fmt::format("unsupported text index when not enable analyzer"));
     }
     return ParseTokenizerParams(is_struct_varchar() ? array_type_params_
-                                                   : string_info_->params);
+                                                    : string_info_->params);
 }
 
 milvus::proto::schema::FieldSchema

@@ -3527,6 +3527,13 @@ class SegmentExpr : public Expr {
         return false;
     }
 
+    // Ordinary scalar indexes return parent rows. A leaf with its own
+    // element-document index can select that reader instead.
+    virtual bool
+    RequiresRawArrayElements() const {
+        return IsElementLevelExpression();
+    }
+
     size_t
     ComputeRawDataPrefetchStartChunk() const {
         auto first_chunk = current_data_chunk_;

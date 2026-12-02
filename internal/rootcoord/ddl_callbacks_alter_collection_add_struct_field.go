@@ -75,12 +75,13 @@ func (c *Core) broadcastAlterCollectionForAddStructField(ctx context.Context, re
 	}
 	// Sub-fields of a whole struct added here are original sub-fields of that
 	// struct: they get no origin marker, and users cannot supply one.
-	if err := rejectStructSubFieldOriginMarkers([]*schemapb.StructArrayFieldSchema{structArrayField}); err != nil {
+	if err := rejectInternalStructSubFieldParams([]*schemapb.StructArrayFieldSchema{structArrayField}); err != nil {
 		return err
 	}
 	if err := schemautil.ValidateStructSubFieldsTextMatch([]*schemapb.StructArrayFieldSchema{structArrayField}); err != nil {
 		return err
 	}
+	schemautil.MarkStructSubFieldsTextMatch([]*schemapb.StructArrayFieldSchema{structArrayField})
 	if err := checkStructArrayFieldSchema([]*schemapb.StructArrayFieldSchema{structArrayField}); err != nil {
 		return errors.Wrap(err, "failed to check struct array field schema")
 	}
