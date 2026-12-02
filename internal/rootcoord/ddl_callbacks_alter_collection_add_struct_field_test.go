@@ -201,6 +201,11 @@ func TestDDLCallbacksAlterCollectionAddStructFieldTextMatch(t *testing.T) {
 	body.TypeParams = append(body.TypeParams, &commonpb.KeyValuePair{Key: common.EnableAnalyzerKey, Value: "true"})
 	resp, err = core.AddCollectionStructField(ctx, req)
 	require.NoError(t, merr.CheckRPCCall(resp, err))
+	coll, err := core.meta.GetCollectionByName(ctx, dbName, collectionName, typeutil.MaxTimestamp, false)
+	require.NoError(t, err)
+	stored := model.MarshalStructArrayFieldModel(coll.StructArrayFields[0]).Fields[0]
+	require.True(t, typeutil.IsTextMatchEnabled(stored))
+	require.False(t, typeutil.IsTextMatchEnabled(body), "RootCoord stamps its copy, not the submitted request")
 }
 
 func TestDDLCallbacksExternalCollectionRejectsAddStructField(t *testing.T) {

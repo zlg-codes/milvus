@@ -12,6 +12,7 @@
 #pragma once
 
 #include <string>
+#include <optional>
 #include <boost/filesystem.hpp>
 
 #include "cachinglayer/Manager.h"
@@ -23,6 +24,9 @@ namespace milvus::index {
 using stdclock = std::chrono::high_resolution_clock;
 class TextMatchIndex : public InvertedIndexTantivy<std::string> {
  public:
+    // Immutable all-NULL documents for a proven absent Struct child. No engine.
+    explicit TextMatchIndex(int64_t all_null_element_count);
+
     // In-memory writer used by both growing segments and sealed interim index
     // builds. Growing segments enable background merge because periodic
     // commits would otherwise grow the segment count unbounded; sealed builds
@@ -49,6 +53,19 @@ class TextMatchIndex : public InvertedIndexTantivy<std::string> {
     explicit TextMatchIndex(const storage::FileManagerContext& ctx);
 
     using InvertedIndexTantivy<std::string>::Load;
+    using InvertedIndexTantivy<std::string>::IsNotNull;
+
+    int64_t
+    Count() override;
+
+    TargetBitmap
+    IsNull() override;
+
+    TargetBitmap
+    IsNotNull() override;
+
+    void
+    ComputeByteSize() override;
 
  public:
     IndexStatsPtr
@@ -116,6 +133,7 @@ class TextMatchIndex : public InvertedIndexTantivy<std::string> {
     mutable std::mutex mtx_;
     std::atomic<stdclock::time_point> last_commit_time_;
     int64_t commit_interval_in_ms_;
+    std::optional<int64_t> all_null_count_;
 };
 
 class TextMatchIndexHolder {

@@ -568,19 +568,13 @@ func (t *CreateCollectionTask) PreExecute(ctx context.Context) error {
 	}
 
 	for _, structArrayField := range t.schema.StructArrayFields {
-		if err := ValidateStructArrayField(structArrayField, t.schema); err != nil {
-			return err
-		}
-	}
-	// RootCoord validates origin markers when preserve_field_ids is set, as for
-	// a snapshot restore, which does not go through proxy. Client
-	// CreateCollection requests (with or without preserve_field_ids) must not
-	// carry the internal added sub-field marker.
-	for _, structArrayField := range t.schema.GetStructArrayFields() {
 		for _, field := range structArrayField.GetFields() {
-			if err := schemautil.RejectStructSubFieldOriginMarker(field); err != nil {
+			if err := schemautil.RejectInternalFieldTypeParams(field); err != nil {
 				return err
 			}
+		}
+		if err := ValidateStructArrayField(structArrayField, t.schema); err != nil {
+			return err
 		}
 	}
 	// A schema with preserved field IDs restores an existing collection, whose
@@ -860,6 +854,9 @@ func validateAddStructFieldRequest(schema *schemapb.CollectionSchema, structFiel
 
 func validateAddStructSubFieldProperties(structFieldSchema *schemapb.StructArrayFieldSchema) error {
 	for _, subField := range structFieldSchema.GetFields() {
+		if err := schemautil.RejectInternalFieldTypeParams(subField); err != nil {
+			return err
+		}
 		if funcutil.SliceContain([]string{common.RowIDFieldName, common.TimeStampFieldName, common.MetaFieldName, common.NamespaceFieldName, common.VirtualPKFieldName}, subField.GetName()) {
 			return merr.WrapErrParameterInvalidMsg("not support to add system field, field name = %s", subField.GetName())
 		}
@@ -2658,14 +2655,17 @@ func (t *AlterCollectionFieldTask) PreExecute(ctx context.Context) error {
 	}
 
 	t.Properties = updatePropertiesKeys(t.Properties)
+	keys := make([]string, 0, len(t.Properties)+len(t.DeleteKeys))
+	for _, prop := range t.Properties {
+		keys = append(keys, prop.GetKey())
+	}
+	for _, key := range t.DeleteKeys {
+		keys = append(keys, updateKey(key))
+	}
+	if err := schemautil.RejectInternalFieldTypeParamKeys(t.FieldName, keys...); err != nil {
+		return err
+	}
 	if target := schemautil.StructAlterTarget(collSchema.CollectionSchema, t.FieldName); target != "" {
-		keys := make([]string, 0, len(t.Properties)+len(t.DeleteKeys))
-		for _, prop := range t.Properties {
-			keys = append(keys, prop.GetKey())
-		}
-		for _, key := range t.DeleteKeys {
-			keys = append(keys, updateKey(key))
-		}
 		if err := schemautil.ValidateStructFieldAlterKeys(target, t.FieldName, keys); err != nil {
 			return err
 		}

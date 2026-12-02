@@ -101,6 +101,66 @@ func (s *StructSubFieldSuite) TestDoubleHistoryGrowingSealedCompactionRestart() 
 	s.Require().Equal([]bool{true, false}, s.child(ctx, name, 4, "c").GetScalars().GetArrayData().GetData()[0].GetValidData())
 }
 
+func (s *StructSubFieldSuite) TestTextMatchOnAddedVarChar() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	restore := s.Cluster.MustModifyMilvusConfig(map[string]string{
+		"dataCoord.compaction.enableAutoCompaction":         "false",
+		"indexCoord.segment.minSegmentNumRowsToEnableIndex": "1",
+	})
+	defer restore()
+	name := collectionName("added_text")
+	s.create(ctx, baseSchema(name, true, true, vectorSchema("vec", false), scalarSchema("ints", schemapb.DataType_Int64, true)))
+	s.Require().NoError(s.insert(ctx, name, 1, true, baseChildren()...))
+	s.flush(ctx, name)
+	s.indexAndLoad(ctx, name)
+
+	body := scalarSchema("body", schemapb.DataType_VarChar, true)
+	body.TypeParams = append(body.TypeParams, param(common.MaxLengthKey, "64"), param(common.EnableAnalyzerKey, "true"), param(common.EnableMatchKey, "true"))
+	s.add(ctx, name, body)
+	children := append(baseChildren(), scalarChild("body", stringRow([]string{"new york", "paris"}, true, true), true))
+	s.Require().NoError(s.insert(ctx, name, 2, true, children...))
+	s.Require().NoError(s.insert(ctx, name, 3, true, baseChildren()...))
+
+	check := func() {
+		for _, tc := range []struct {
+			expr string
+			ids  []int64
+		}{
+			{`MATCH_ANY(S, PHRASE_MATCH($[body], "new york"))`, []int64{2}},
+			{`MATCH_ANY(S, NOT TEXT_MATCH($[body], "york"))`, []int64{2}},
+			{`MATCH_ANY(S, TEXT_MATCH($[body], "york") OR $[ints] == 11)`, []int64{1, 2, 3}},
+		} {
+			resp, err := s.Cluster.MilvusClient.Query(ctx, &milvuspb.QueryRequest{CollectionName: name, Expr: tc.expr, OutputFields: []string{"pk"}})
+			s.Require().NoError(merr.CheckRPCCall(resp, err), tc.expr)
+			s.Require().Len(resp.GetFieldsData(), 1)
+			s.Require().ElementsMatch(tc.ids, resp.GetFieldsData()[0].GetScalars().GetLongData().GetData(), tc.expr)
+		}
+	}
+	check()
+	s.flush(ctx, name)
+	helper, err := typeutil.CreateSchemaHelper(s.describeInternal(ctx, name).GetSchema())
+	s.Require().NoError(err)
+	storedBody, err := helper.GetFieldFromName("S[body]")
+	s.Require().NoError(err)
+	s.Require().Eventually(func() bool {
+		segments, err := s.Cluster.ShowSegments(name)
+		if err != nil {
+			return false
+		}
+		for _, seg := range segments {
+			// The first flush contains one row and the post-ALTER flush contains two.
+			if seg.GetNumOfRows() == 2 && len(seg.GetTextStatsLogs()[storedBody.GetFieldID()].GetFiles()) > 0 {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Minute, time.Second, "expected a persistent text index on the added field")
+	s.release(ctx, name)
+	s.load(ctx, name)
+	check()
+}
+
 func (s *StructSubFieldSuite) TestAddedVectorAndNestedArrayWithMmap() {
 	for _, tc := range []struct {
 		name, child string

@@ -3412,10 +3412,10 @@ func comparableMilvusTableField(field *schemapb.FieldSchema, sourcePKAsDataField
 		clone.IsFunctionOutput = false
 	}
 	if IsStructSubField(field.GetName()) {
-		// Source addition history is internal provenance, not a user field
-		// definition. DescribeCollection strips it from target create input.
+		// Internal provenance and text-admission markers are absent from the
+		// public schema used to declare the target projection.
 		clone.TypeParams = slices.DeleteFunc(clone.TypeParams, func(kv *commonpb.KeyValuePair) bool {
-			return kv.GetKey() == common.StructSubFieldAddedKey
+			return kv.GetKey() == common.StructSubFieldAddedKey || kv.GetKey() == common.StructSubFieldTextMatchKey
 		})
 	}
 	clone.Name = ""

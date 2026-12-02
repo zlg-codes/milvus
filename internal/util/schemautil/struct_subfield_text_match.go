@@ -81,9 +81,48 @@ func ValidateStructSubFieldsTextMatch(schemas []*schemapb.StructArrayFieldSchema
 	return nil
 }
 
-// BuildTextStats reports whether a worker can build the index from the stored
-// column alone. An evolved sub-field can require a sibling column to obtain
-// the lengths of missing rows; QueryNode indexes its reconstructed column.
+// MarkStructSubFieldTextMatch admits text analysis for a newly submitted scalar
+// VarChar child after validation. Stored schemas, restore and WAL replay must
+// retain their marker state instead of calling this function.
+func MarkStructSubFieldTextMatch(field *schemapb.FieldSchema) {
+	if field.GetDataType() != schemapb.DataType_Array || field.GetElementType() != schemapb.DataType_VarChar {
+		return
+	}
+	for _, param := range field.GetTypeParams() {
+		if param.GetKey() == common.StructSubFieldTextMatchKey {
+			return
+		}
+	}
+	field.TypeParams = append(field.TypeParams, &commonpb.KeyValuePair{Key: common.StructSubFieldTextMatchKey, Value: "true"})
+}
+
+func MarkStructSubFieldsTextMatch(schemas []*schemapb.StructArrayFieldSchema) {
+	for _, parent := range schemas {
+		for _, field := range parent.GetFields() {
+			MarkStructSubFieldTextMatch(field)
+		}
+	}
+}
+
+// ValidateRestoredStructSubFieldTextMatch preserves absence of the marker while
+// checking trusted snapshot metadata that carries it. Legacy analyzer flags and
+// parameters are deliberately not revalidated.
+func ValidateRestoredStructSubFieldTextMatch(schemas []*schemapb.StructArrayFieldSchema) error {
+	for _, parent := range schemas {
+		for _, field := range parent.GetFields() {
+			for _, param := range field.GetTypeParams() {
+				if param.GetKey() == common.StructSubFieldTextMatchKey &&
+					(param.GetValue() != "true" || field.GetDataType() != schemapb.DataType_Array || field.GetElementType() != schemapb.DataType_VarChar) {
+					return merr.WrapErrParameterInvalidMsg("type param %s requires a VarChar struct child and value true, field %q", common.StructSubFieldTextMatchKey, field.GetName())
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// BuildTextStats reports whether the field needs text index statistics. Missing
+// evolved columns are handled for each segment by the stats worker.
 func BuildTextStats(field *schemapb.FieldSchema) bool {
-	return typeutil.IsTextMatchEnabled(field) && !IsAddedStructSubField(field)
+	return typeutil.IsTextMatchEnabled(field)
 }

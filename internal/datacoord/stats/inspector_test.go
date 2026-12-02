@@ -38,6 +38,7 @@ import (
 	"github.com/milvus-io/milvus/internal/metastore/mocks"
 	"github.com/milvus-io/milvus/internal/storage"
 	"github.com/milvus-io/milvus/internal/storagev2/packed"
+	"github.com/milvus-io/milvus/pkg/v3/common"
 	"github.com/milvus-io/milvus/pkg/v3/proto/datapb"
 	"github.com/milvus-io/milvus/pkg/v3/proto/indexpb"
 	"github.com/milvus-io/milvus/pkg/v3/proto/internalpb"
@@ -871,6 +872,8 @@ func (s *statsInspectorSuite) TestStructTextStatsUseChildFieldID() {
 		TypeParams: []*commonpb.KeyValuePair{
 			{Key: common.EnableMatchKey, Value: "true"},
 			{Key: common.EnableAnalyzerKey, Value: "true"},
+			{Key: common.StructSubFieldTextMatchKey, Value: "true"},
+			{Key: common.StructSubFieldAddedKey, Value: "true"},
 		},
 	}
 	schema := &schemapb.CollectionSchema{StructArrayFields: []*schemapb.StructArrayFieldSchema{

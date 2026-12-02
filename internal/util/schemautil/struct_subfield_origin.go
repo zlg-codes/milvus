@@ -74,13 +74,17 @@ func MarkAddedStructSubField(field *schemapb.FieldSchema) {
 	})
 }
 
-// StripStructSubFieldOriginMarker returns params without the internal marker.
+func isInternalStructSubFieldParam(key string) bool {
+	return key == common.StructSubFieldAddedKey || key == common.StructSubFieldTextMatchKey
+}
+
+// StripInternalStructSubFieldParams returns params without internal markers.
 // It never modifies params; it returns params itself when there is nothing to
 // remove.
-func StripStructSubFieldOriginMarker(params []*commonpb.KeyValuePair) []*commonpb.KeyValuePair {
+func StripInternalStructSubFieldParams(params []*commonpb.KeyValuePair) []*commonpb.KeyValuePair {
 	found := false
 	for _, kv := range params {
-		if kv.GetKey() == common.StructSubFieldAddedKey {
+		if isInternalStructSubFieldParam(kv.GetKey()) {
 			found = true
 			break
 		}
@@ -90,30 +94,35 @@ func StripStructSubFieldOriginMarker(params []*commonpb.KeyValuePair) []*commonp
 	}
 	result := make([]*commonpb.KeyValuePair, 0, len(params)-1)
 	for _, kv := range params {
-		if kv.GetKey() != common.StructSubFieldAddedKey {
+		if !isInternalStructSubFieldParam(kv.GetKey()) {
 			result = append(result, kv)
 		}
 	}
 	return result
 }
 
-// RejectStructSubFieldOriginMarker rejects a field schema supplied by a user
-// that carries the internal marker.
-func RejectStructSubFieldOriginMarker(field *schemapb.FieldSchema) error {
-	for _, kv := range field.GetTypeParams() {
-		if kv.GetKey() == common.StructSubFieldAddedKey {
-			return merr.WrapErrParameterInvalidMsg("type param %s of field %q is reserved", common.StructSubFieldAddedKey, field.GetName())
+// RejectInternalFieldTypeParams rejects user-supplied internal markers.
+func RejectInternalFieldTypeParams(field *schemapb.FieldSchema) error {
+	params := [][]*commonpb.KeyValuePair{field.GetTypeParams()}
+	for node := field.GetTypeSchema(); node != nil; node = node.GetArrayElement() {
+		params = append(params, node.GetTypeParams())
+	}
+	for _, kvs := range params {
+		for _, kv := range kvs {
+			if isInternalStructSubFieldParam(kv.GetKey()) {
+				return merr.WrapErrParameterInvalidMsg("type param %s of field %q is reserved", kv.GetKey(), field.GetName())
+			}
 		}
 	}
 	return nil
 }
 
-// RejectStructSubFieldOriginMarkerKeys rejects a request that sets or deletes
+// RejectInternalFieldTypeParamKeys rejects a request that sets or deletes
 // the internal marker as a field property.
-func RejectStructSubFieldOriginMarkerKeys(fieldName string, keys ...string) error {
+func RejectInternalFieldTypeParamKeys(fieldName string, keys ...string) error {
 	for _, key := range keys {
-		if key == common.StructSubFieldAddedKey {
-			return merr.WrapErrParameterInvalidMsg("property %s of field %q is reserved", common.StructSubFieldAddedKey, fieldName)
+		if isInternalStructSubFieldParam(key) {
+			return merr.WrapErrParameterInvalidMsg("property %s of field %q is reserved", key, fieldName)
 		}
 	}
 	return nil

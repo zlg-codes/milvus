@@ -54,10 +54,11 @@ type SegmentManifestCommit struct {
 }
 
 type preparedBackfillManifest struct {
-	segmentID     int64
-	base          string
-	next          string
-	droppedFields map[int64]struct{}
+	segmentID          int64
+	base               string
+	next               string
+	droppedFields      map[int64]struct{}
+	materializedFields map[int64]struct{}
 }
 
 func staleSegmentManifestError(id int64, expected, actual string) error {
@@ -105,6 +106,18 @@ func (s *Server) prepareBackfillManifest(ctx context.Context, c SegmentManifestC
 				return p, nil
 			}
 		}
+		for _, group := range updates.ColumnGroups {
+			for _, column := range group.Columns {
+				fieldID, err := strconv.ParseInt(column, 10, 64)
+				if err != nil {
+					continue
+				}
+				if p.materializedFields == nil {
+					p.materializedFields = make(map[int64]struct{})
+				}
+				p.materializedFields[fieldID] = struct{}{}
+			}
+		}
 		for _, col := range updates.DropColumns {
 			fid, err := strconv.ParseInt(col, 10, 64)
 			if err != nil {
@@ -114,6 +127,17 @@ func (s *Server) prepareBackfillManifest(ctx context.Context, c SegmentManifestC
 				p.droppedFields = make(map[int64]struct{})
 			}
 			p.droppedFields[fid] = struct{}{}
+		}
+		var invalidated []packed.StatEntry
+		for fieldID := range p.materializedFields {
+			if seg.GetTextStatsLogs()[fieldID].GetAllRowsNull() {
+				invalidated = append(invalidated, packed.InvalidatedTextIndexStatEntry(fieldID))
+			}
+		}
+		if len(invalidated) > 0 {
+			updated := *updates
+			updated.Stats = append(invalidated, updates.Stats...)
+			updates = &updated
 		}
 		p.next, err = packed.CommitManifestUpdates(base, ver, c.StorageConfig, updates)
 		if err != nil {
@@ -159,6 +183,7 @@ func (s *Server) publishBackfillManifests(ctx context.Context, prepared []prepar
 			delete(seg.TextStatsLogs, id)
 			delete(seg.JsonKeyStats, id)
 		}
+		clearMaterializedAllNullTextStats(seg, p.materializedFields)
 		segments = append(segments, seg)
 		actions = append(actions, metastore.PublishSegmentManifest(seg.SegmentInfo))
 	}
@@ -219,4 +244,13 @@ func (s *Server) commitSegmentManifests(ctx context.Context, commits []SegmentMa
 		return err
 	}
 	return s.publishBackfillManifests(ctx, prepared, nil, nil)
+}
+
+// Materializing a formerly absent column requires a persistent text build.
+func clearMaterializedAllNullTextStats(segment *meta.SegmentInfo, fields map[int64]struct{}) {
+	for fieldID := range fields {
+		if segment.GetTextStatsLogs()[fieldID].GetAllRowsNull() {
+			delete(segment.TextStatsLogs, fieldID)
+		}
+	}
 }

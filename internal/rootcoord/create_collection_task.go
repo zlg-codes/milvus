@@ -203,13 +203,17 @@ func (t *createCollectionTask) validateSchema(ctx context.Context, schema *schem
 		if err := validateRestoredStructSubFieldOriginMarkers(schema.GetStructArrayFields()); err != nil {
 			return err
 		}
+		if err := schemautil.ValidateRestoredStructSubFieldTextMatch(schema.GetStructArrayFields()); err != nil {
+			return err
+		}
 	} else {
-		if err := rejectStructSubFieldOriginMarkers(schema.GetStructArrayFields()); err != nil {
+		if err := rejectInternalStructSubFieldParams(schema.GetStructArrayFields()); err != nil {
 			return err
 		}
 		if err := schemautil.ValidateStructSubFieldsTextMatch(schema.GetStructArrayFields()); err != nil {
 			return err
 		}
+		schemautil.MarkStructSubFieldsTextMatch(schema.GetStructArrayFields())
 	}
 	if err := checkStructArrayFieldSchema(schema.GetStructArrayFields()); err != nil {
 		return err

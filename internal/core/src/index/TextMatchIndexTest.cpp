@@ -68,6 +68,8 @@
 #include "segcore/segment_c.h"
 #include "segcore/storagev1translator/TextMatchIndexTranslator.h"
 #include "storage/FileManager.h"
+#include "storage/InsertData.h"
+#include "storage/PayloadReader.h"
 #include "storage/Util.h"
 #include "storage/loon_ffi/property_singleton.h"
 #include "test_utils/DataGen.h"
@@ -415,6 +417,64 @@ TEST(TextMatch, FuzzyIndex) {
         ASSERT_FALSE(hit[1]);
         ASSERT_TRUE(hit[2]);
     }
+}
+
+TEST(TextMatch, AllNullStructDocumentsNeedNoEngine) {
+    for (const int64_t count : {0, 4}) {
+        index::TextMatchIndex index(count);
+        index.ComputeByteSize();
+        EXPECT_EQ(index.ByteSize(), 0);
+        EXPECT_EQ(index.Count(), count);
+        auto hits = index.MatchQuery("new", 1);
+        EXPECT_EQ(hits.size(), count);
+        EXPECT_TRUE(hits.none());
+        EXPECT_TRUE(index.PhraseMatchQuery("new york", 99).none());
+        EXPECT_TRUE(index.FuzzyMatchQuery("new", 1).none());
+        EXPECT_EQ(index.IsNull().size(), count);
+        EXPECT_EQ(index.IsNull().count(), count);
+        EXPECT_TRUE(index.IsNotNull().none());
+    }
+}
+
+TEST(TextMatch, StructSourceRejectsUnknownMissingRowPositions) {
+    auto ctx = CreateTextMatchTestFileManagerContext(
+        1007, proto::schema::DataType::Array);
+    auto& field = ctx.fieldDataMeta.field_schema;
+    field.set_fieldid(101);
+    field.set_name("reviews[body]");
+    field.set_element_type(proto::schema::DataType::VarChar);
+    field.set_nullable(true);
+    std::vector<Array> rows;
+    for (const auto* value : {"first", "last"}) {
+        proto::schema::ScalarField array;
+        array.mutable_string_data()->add_data(value);
+        rows.emplace_back(array);
+    }
+    auto data = std::make_shared<FieldData<Array>>(DataType::ARRAY, false);
+    data->FillFieldData(rows.data(), rows.size());
+    auto payload = std::make_shared<storage::PayloadReader>(data);
+    storage::InsertData insert(payload);
+    insert.SetFieldDataMeta(ctx.fieldDataMeta);
+    const auto bytes = insert.Serialize(storage::StorageType::Remote);
+    const auto path = TestRemotePath + "/partial_struct_text/1007/1";
+    ctx.chunkManagerPtr->Write(path, bytes.data(), bytes.size());
+    auto manager = std::make_shared<storage::MemFileManagerImpl>(ctx);
+    Config config{{INSERT_FILES_KEY, std::vector<std::string>{path}},
+                  {INDEX_NUM_ROWS_KEY, 4},
+                  {DATA_TYPE_KEY, proto::schema::DataType::Array},
+                  {ELEMENT_TYPE_KEY, proto::schema::DataType::VarChar},
+                  {DIM_KEY, 1},
+                  {"is_text_match", true}};
+    try {
+        storage::CacheRawDataAndFillMissing(manager, config);
+        FAIL() << "partial struct text input must not be prefix padded";
+    } catch (const SegcoreError& error) {
+        EXPECT_EQ(error.get_error_code(), DataFormatBroken);
+    }
+    config[INDEX_NUM_ROWS_KEY] = 2;
+    const auto complete = storage::CacheRawDataAndFillMissing(manager, config);
+    ASSERT_EQ(complete.size(), 1);
+    EXPECT_EQ(complete.front()->get_num_rows(), 2);
 }
 
 TEST(TextMatch, UploadReturnsRelativeTextLogPaths) {
