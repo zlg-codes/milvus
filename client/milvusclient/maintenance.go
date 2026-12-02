@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -485,16 +486,45 @@ func waitInterval(ctx context.Context, interval time.Duration) error {
 // runs the whole orchestration: wait for vector indexes to build, force-merge
 // compaction with an optional target size, wait for compaction to complete,
 // wait for index rebuild, and refresh the collection load if it is loaded.
+// Optimize progress stages, aligned with the pymilvus / Java / C++ SDKs.
+const (
+	optimizeProgressWaitingIndexes    = "waiting for indexes"
+	optimizeProgressCompacting        = "compacting"
+	optimizeProgressWaitingCompaction = "waiting for compaction"
+	optimizeProgressIndexRebuild      = "waiting for index rebuild"
+	optimizeProgressRefreshingLoad    = "refreshing load"
+	optimizeProgressSkipRefreshLoad   = "collection not loaded; skip refreshLoad"
+)
+
+// OptimizeResult reports the outcome of an optimize orchestration, mirroring
+// the pymilvus OptimizeResult / Java OptimizeResp.
+type OptimizeResult struct {
+	Status         string // "success"
+	CollectionName string
+	CompactionID   int64
+	TargetSize     string   // normalized, e.g. "512MB"; empty when the server default was used
+	Progress       []string // completed progress stages
+}
+
+// OptimizeTask tracks an optimize operation issued by Client.Optimize. Await
+// runs the whole orchestration: wait for vector indexes to build, force-merge
+// compaction with an optional target size, wait for compaction to complete,
+// wait for index rebuild, and refresh the collection load if it is loaded.
 type OptimizeTask struct {
 	client       *Client
 	collection   string
 	targetSizeMB int64
+	targetSize   string
 	interval     time.Duration
-	compactionID int64
+
+	mu       sync.RWMutex
+	progress []string
+	result   *OptimizeResult
 }
 
 // Await runs the optimize orchestration to completion, polling every
-// CheckInterval, or until ctx is done.
+// CheckInterval, or until ctx is done. On success it records the result
+// (accessible via Result); on failure it returns the error.
 func (t *OptimizeTask) Await(ctx context.Context) error {
 	coll, err := t.client.DescribeCollection(ctx, NewDescribeCollectionOption(t.collection))
 	if err != nil {
@@ -517,6 +547,7 @@ func (t *OptimizeTask) Await(ctx context.Context) error {
 		indexNames = append(indexNames, names...)
 	}
 
+	t.addProgress(optimizeProgressWaitingIndexes)
 	if err := t.waitIndexes(ctx, indexNames); err != nil {
 		return err
 	}
@@ -525,16 +556,18 @@ func (t *OptimizeTask) Await(ctx context.Context) error {
 	if t.targetSizeMB > 0 {
 		compactOpt = compactOpt.WithTargetSize(t.targetSizeMB)
 	}
+	t.addProgress(optimizeProgressCompacting)
 	compactionID, err := t.client.Compact(ctx, compactOpt)
 	if err != nil {
 		return err
 	}
-	t.compactionID = compactionID
 
+	t.addProgress(optimizeProgressWaitingCompaction)
 	if err := t.waitCompaction(ctx, compactionID); err != nil {
 		return err
 	}
 
+	t.addProgress(optimizeProgressIndexRebuild)
 	if err := t.waitIndexes(ctx, indexNames); err != nil {
 		return err
 	}
@@ -544,19 +577,52 @@ func (t *OptimizeTask) Await(ctx context.Context) error {
 		return err
 	}
 	if loadState.State == entity.LoadStateLoaded {
+		t.addProgress(optimizeProgressRefreshingLoad)
 		loadTask, err := t.client.RefreshLoad(ctx, NewRefreshLoadOption(t.collection))
 		if err != nil {
 			return err
 		}
-		return loadTask.Await(ctx)
+		if err := loadTask.Await(ctx); err != nil {
+			return err
+		}
+	} else {
+		t.addProgress(optimizeProgressSkipRefreshLoad)
 	}
+
+	t.mu.Lock()
+	t.result = &OptimizeResult{
+		Status:         "success",
+		CollectionName: t.collection,
+		CompactionID:   compactionID,
+		TargetSize:     t.targetSize,
+		Progress:       append([]string(nil), t.progress...),
+	}
+	t.mu.Unlock()
 	return nil
+}
+
+// addProgress appends a completed stage.
+func (t *OptimizeTask) addProgress(stage string) {
+	t.mu.Lock()
+	t.progress = append(t.progress, stage)
+	t.mu.Unlock()
+}
+
+// Result returns the optimize result after Await completes successfully, or
+// nil if Await failed or has not run.
+func (t *OptimizeTask) Result() *OptimizeResult {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.result
 }
 
 // GetCompactionID returns the compaction ID issued by the force-merge compact
 // step, once Await has completed.
 func (t *OptimizeTask) GetCompactionID() int64 {
-	return t.compactionID
+	if r := t.Result(); r != nil {
+		return r.CompactionID
+	}
+	return 0
 }
 
 // waitIndexes polls DescribeIndex for each index until it is FINISHED (or
@@ -626,7 +692,7 @@ func (t *OptimizeTask) waitCompaction(ctx context.Context, compactionID int64) e
 // OptimizeTask to await; the database is carried by the client's dbname
 // metadata header.
 func (c *Client) Optimize(ctx context.Context, option OptimizeOption, callOptions ...grpc.CallOption) (*OptimizeTask, error) {
-	targetSizeMB, _, err := parseOptimizeTargetSize(option.TargetSize())
+	targetSizeMB, targetSize, err := parseOptimizeTargetSize(option.TargetSize())
 	if err != nil {
 		return nil, err
 	}
@@ -634,6 +700,7 @@ func (c *Client) Optimize(ctx context.Context, option OptimizeOption, callOption
 		client:       c,
 		collection:   option.CollectionName(),
 		targetSizeMB: targetSizeMB,
+		targetSize:   targetSize,
 		interval:     option.CheckInterval(),
 	}, nil
 }

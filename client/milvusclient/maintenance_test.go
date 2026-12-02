@@ -445,6 +445,18 @@ func (s *MaintenanceSuite) TestOptimize() {
 		s.NoError(err)
 		s.NoError(task.Await(ctx))
 		s.EqualValues(42, task.GetCompactionID())
+		result := task.Result()
+		s.NotNil(result)
+		s.Equal("success", result.Status)
+		s.EqualValues(42, result.CompactionID)
+		s.Equal("512MB", result.TargetSize)
+		s.Equal([]string{
+			"waiting for indexes",
+			"compacting",
+			"waiting for compaction",
+			"waiting for index rebuild",
+			"refreshing load",
+		}, result.Progress)
 	})
 
 	s.Run("index build failed", func() {
