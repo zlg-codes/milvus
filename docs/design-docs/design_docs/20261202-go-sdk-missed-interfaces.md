@@ -1,0 +1,120 @@
+# MEP: Implement Missed Go SDK Facade Interfaces
+
+- **Created:** 2026-12-02
+- **Author(s):** @yhmo
+- **Status:** In Progress
+- **Component:** SDK
+- **Related Issues:** #56297
+- **Implemented by:** #56298
+
+## Summary
+
+The Go SDK (`client/v3/milvusclient`) is missing several facade interfaces that
+the pymilvus, Java and C++ SDKs already expose. Parity gap documents
+(`go_cpp_master_gaps`, `go_java_master_gaps`, `go_pymilvus_master_gaps`) list
+the missing APIs, parameters and outputs. This MEP tracks implementing the
+missing client facades as a batch. Each interface is a thin wrapper over an
+existing Milvus server RPC — no server behavior changes.
+
+The first batch adds `FlushAll` and `GetFlushAllState`.
+
+## Motivation
+
+Milvus users writing Go cannot express operations that are first-class in the
+other SDKs, forcing workarounds:
+
+- `FlushAll` / `GetFlushAllState`: flush every collection in a database and wait
+  for completion. Go callers previously had to loop over `ListCollections` +
+  `Flush` per collection, losing the single server-side flush-all timestamp.
+
+Implementing these closes the facade gap without touching the server.
+
+## Public Interfaces
+
+### Go SDK APIs (first batch)
+
+```go
+// FlushAllOption configures Client.FlushAll.
+type FlushAllOption interface {
+    Request() *milvuspb.FlushAllRequest
+    CheckInterval() time.Duration
+}
+
+// NewFlushAllOption returns an option that flushes all data in the current
+// database. The returned FlushAllTask polls the flush-all state every
+// CheckInterval (default 5s, matching pymilvus / Java / C++).
+func NewFlushAllOption() *flushAllOption
+
+// FlushAll flushes all data in the current database and returns a task that
+// can be awaited until the server reports everything flushed.
+func (c *Client) FlushAll(ctx context.Context, option FlushAllOption, callOptions ...grpc.CallOption) (*FlushAllTask, error)
+
+// FlushAllTask tracks a flush-all issued by Client.FlushAll.
+type FlushAllTask struct { /* flushAllTs, interval, client */ }
+func (t *FlushAllTask) Await(ctx context.Context) error  // poll GetFlushAllState until flushed
+func (t *FlushAllTask) GetFlushAllTs() uint64
+
+// GetFlushAllStateOption configures Client.GetFlushAllState.
+type GetFlushAllStateOption interface {
+    Request() *milvuspb.GetFlushAllStateRequest
+}
+func NewGetFlushAllStateOption(flushAllTs uint64) *getFlushAllStateOption
+
+// GetFlushAllState reports whether the flush-all issued at flushAllTs has
+// completed.
+func (c *Client) GetFlushAllState(ctx context.Context, option GetFlushAllStateOption, callOptions ...grpc.CallOption) (bool, error)
+```
+
+Follow-up batches (tracked in issue #56297): `Optimize`,
+`GetCompactionPlans` / `ListCompactionTasks`, `AlterCollectionFunction`,
+`UpdateUser`, query-segment info, `DropCollectionFieldProperties`,
+`BatchDescribeCollections`, `TransferNode`.
+
+## Design Details
+
+- **Option pattern.** Each new facade follows the SDK's `XxxOption` interface +
+  `NewXxxOption` + typed result convention, so request building stays decoupled
+  from transport and remains testable without a server.
+- **Task handle.** `FlushAll` returns a `FlushAllTask` (mirroring the existing
+  `FlushTask` / `LoadTask`) instead of blocking, which is the SDK's language-
+  typical shape. `Await` polls `GetFlushAllState` every `CheckInterval`
+  (default 5s, matching the other SDKs' wait loops) and honors a context
+  deadline.
+- **Database routing.** The current database is carried by the client's
+  `dbname` metadata header (as for every other RPC); the request's deprecated
+  `DbName` field is not set.
+- **Retry policy.** `FlushAll` / `GetFlushAllState` go through the standard
+  client retry policy (the unified `RetryInterceptor`), matching pymilvus /
+  Java / C++ which wrap these RPCs with their retry decorators. No special
+  backoff is applied (unlike the 1s pacing used for per-collection `Flush`).
+
+## Compatibility, Deprecation, and Migration Plan
+
+- Additive client-surface APIs only. No existing signatures change, no
+  deprecations.
+- No server-side or wire change; existing `FlushAll` / `GetFlushAllState` RPCs
+  are reused.
+
+## Implementation Status
+
+- [x] `Client.FlushAll` + `FlushAllTask` + `Client.GetFlushAllState` (PR #56298)
+- [ ] Follow-up interfaces tracked in issue #56297
+
+## Test Plan
+
+### Unit Tests
+
+- `TestFlushAll`: success (task carries the flush-all ts; `Await` polls until
+  `GetFlushAllState` reports flushed) and RPC failure.
+- `TestGetFlushAllState`: flushed / not-flushed / RPC failure.
+
+### Integration Tests
+
+- E2E (`tests/go_client`): insert data, `FlushAll`, await, assert flushed and
+  data queryable. Added alongside the follow-up batches.
+
+## Rejected Alternatives
+
+- **Blocking `FlushAll`** (pymilvus `flush_all` blocks, Java/C++ block): Go
+  would diverge from its `FlushTask`/`LoadTask` task-handle idiom; a
+  `FlushAllTask.Await` keeps both a non-blocking trigger and an explicit wait.
