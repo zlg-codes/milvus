@@ -133,11 +133,17 @@ func TestStatsTargetFields(t *testing.T) {
 			{FieldID: 105, Name: "json2", DataType: schemapb.DataType_JSON},
 			{FieldID: 106, Name: "sparse", DataType: schemapb.DataType_SparseFloatVector},
 		},
+		StructArrayFields: []*schemapb.StructArrayFieldSchema{{
+			FieldID: 107, Name: "reviews", Fields: []*schemapb.FieldSchema{{
+				FieldID: 108, Name: "reviews[body]", DataType: schemapb.DataType_Array, ElementType: schemapb.DataType_VarChar,
+				TypeParams: []*commonpb.KeyValuePair{{Key: "enable_analyzer", Value: "true"}, {Key: "enable_match", Value: "true"}},
+			}},
+		}},
 		Functions: []*schemapb.FunctionSchema{{
 			Name: "bm25", Type: schemapb.FunctionType_BM25, InputFieldIds: []int64{102}, OutputFieldIds: []int64{106},
 		}},
 	}
-	assert.Equal(t, []int64{102}, StatsTargetFields(schema, indexpb.StatsSubJob_TextIndexJob))
+	assert.Equal(t, []int64{102, 108}, StatsTargetFields(schema, indexpb.StatsSubJob_TextIndexJob))
 	// Every JSON field gets json key stats, so both are read.
 	assert.Equal(t, []int64{104, 105}, StatsTargetFields(schema, indexpb.StatsSubJob_JsonKeyIndexJob))
 	assert.Equal(t, []int64{106}, StatsTargetFields(schema, indexpb.StatsSubJob_BM25Job))
@@ -153,12 +159,13 @@ func TestStatsTargetFields(t *testing.T) {
 		ID: 1, NumOfRows: 1000,
 		Binlogs: []*datapb.FieldBinlog{
 			{FieldID: 102, Binlogs: []*datapb.Binlog{{MemorySize: 7000}}},
+			{FieldID: 108, Binlogs: []*datapb.Binlog{{MemorySize: 2000}}},
 			{FieldID: 104, Binlogs: []*datapb.Binlog{{MemorySize: 9000}}},
 			{FieldID: 105, Binlogs: []*datapb.Binlog{{MemorySize: 1000}}},
 		},
 		Stats: &datapb.Statistics{InsertBinlogSize: 100000},
 	}}
-	assert.Equal(t, int64(7000), StatsInputSize(segment, schema, indexpb.StatsSubJob_TextIndexJob))
+	assert.Equal(t, int64(9000), StatsInputSize(segment, schema, indexpb.StatsSubJob_TextIndexJob))
 	assert.Equal(t, int64(10000), StatsInputSize(segment, schema, indexpb.StatsSubJob_JsonKeyIndexJob))
 	assert.Equal(t, int64(100000), StatsInputSize(segment, schema, indexpb.StatsSubJob_Sort))
 	assert.Equal(t, int64(100000), StatsInputSize(segment, nil, indexpb.StatsSubJob_TextIndexJob))
@@ -540,9 +547,9 @@ func TestCompactionReaderMemoryStreamingBatches(t *testing.T) {
 func TestStatsInputSizeDeduplicatesColumnGroups(t *testing.T) {
 	paramtable.Init()
 	schema := &schemapb.CollectionSchema{Fields: []*schemapb.FieldSchema{
-		{FieldID: 100, DataType: schemapb.DataType_Text, TypeParams: []*commonpb.KeyValuePair{{Key: "enable_match", Value: "true"}}},
-		{FieldID: 101, DataType: schemapb.DataType_Text, TypeParams: []*commonpb.KeyValuePair{{Key: "enable_match", Value: "true"}}},
-		{FieldID: 102, DataType: schemapb.DataType_Text, TypeParams: []*commonpb.KeyValuePair{{Key: "enable_match", Value: "true"}}},
+		{FieldID: 100, DataType: schemapb.DataType_VarChar, TypeParams: []*commonpb.KeyValuePair{{Key: "enable_match", Value: "true"}, {Key: "max_length", Value: "64"}}},
+		{FieldID: 101, DataType: schemapb.DataType_VarChar, TypeParams: []*commonpb.KeyValuePair{{Key: "enable_match", Value: "true"}, {Key: "max_length", Value: "64"}}},
+		{FieldID: 102, DataType: schemapb.DataType_VarChar, TypeParams: []*commonpb.KeyValuePair{{Key: "enable_match", Value: "true"}, {Key: "max_length", Value: "64"}}},
 	}}
 	segment := &meta.SegmentInfo{SegmentInfo: &datapb.SegmentInfo{
 		StorageVersion: storage.StorageV2, NumOfRows: 100,

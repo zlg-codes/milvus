@@ -93,11 +93,10 @@ func (m *Meta) PrepareReadiness(collection *CollectionInfo) *segmentReadiness {
 		}
 	}
 	for _, field := range typeutil.GetAllFieldSchemas(collection.Schema) {
-		h := typeutil.CreateFieldSchemaHelper(field)
 		if schemautil.BuildTextStats(field) {
 			r.textStatsFieldIDs = append(r.textStatsFieldIDs, field.GetFieldID())
 		}
-		if h.EnableJSONKeyStatsIndex() && Params.CommonCfg.EnabledJSONKeyStats.GetAsBool() {
+		if typeutil.IsJSONType(field.GetDataType()) && Params.CommonCfg.EnabledJSONKeyStats.GetAsBool() {
 			r.jsonKeyStatsFieldIDs = append(r.jsonKeyStatsFieldIDs, field.GetFieldID())
 		}
 	}

@@ -93,5 +93,5 @@ func ValidateStructSubFieldsTextMatch(schemas []*schemapb.StructArrayFieldSchema
 // column alone. An evolved sub-field can require a sibling column to obtain
 // the lengths of missing rows; QueryNode indexes its reconstructed column.
 func BuildTextStats(field *schemapb.FieldSchema) bool {
-	return typeutil.CreateFieldSchemaHelper(field).EnableMatch() && !IsAddedStructSubField(field)
+	return typeutil.IsTextMatchEnabled(field) && !IsAddedStructSubField(field)
 }
