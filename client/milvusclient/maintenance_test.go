@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"go.uber.org/atomic"
 
@@ -398,6 +399,33 @@ func (s *MaintenanceSuite) TestGetFlushAllState() {
 	})
 }
 
+func TestParseOptimizeTargetSize(t *testing.T) {
+	// no-unit values are treated as bytes; 2048 B is below 1MB so it errors.
+	mb, norm, err := parseOptimizeTargetSize("2048")
+	require.Error(t, err)
+	require.Empty(t, mb)
+	require.Empty(t, norm)
+
+	mb, norm, err = parseOptimizeTargetSize("512MB")
+	require.NoError(t, err)
+	require.EqualValues(t, 512, mb)
+	require.Equal(t, "512MB", norm)
+
+	mb, norm, err = parseOptimizeTargetSize("1GB")
+	require.NoError(t, err)
+	require.EqualValues(t, 1024, mb)
+	require.Equal(t, "1024MB", norm)
+
+	// empty -> server default
+	mb, _, err = parseOptimizeTargetSize("")
+	require.NoError(t, err)
+	require.Zero(t, mb)
+
+	// absurd sizes that would overflow int64 MB are rejected client-side.
+	_, _, err = parseOptimizeTargetSize("9000000000000TB")
+	require.Error(t, err)
+}
+
 func (s *MaintenanceSuite) TestOptimize() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -443,6 +471,9 @@ func (s *MaintenanceSuite) TestOptimize() {
 
 		task, err := s.client.Optimize(ctx, NewOptimizeOption(collectionName).WithTargetSize("512MB"))
 		s.NoError(err)
+		s.NoError(task.Await(ctx))
+		// Await is idempotent: a second call must not re-run the orchestration
+		// (the ManualCompaction expectation is .Once, so a re-run would panic).
 		s.NoError(task.Await(ctx))
 		s.EqualValues(42, task.GetCompactionID())
 		result := task.Result()

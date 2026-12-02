@@ -103,9 +103,11 @@ Follow-up batches (tracked in issue #56297): `AlterCollectionFunction`,
   typical shape. `Await` polls `GetFlushAllState` every `CheckInterval`
   (default 5s, matching the other SDKs' wait loops) and honors a context
   deadline.
-- **Database routing.** The current database is carried by the client's
-  `dbname` metadata header (as for every other RPC); the request's deprecated
-  `DbName` field is not set.
+- **Database routing.** The request carries the current database via the
+  (deprecated) `DbName` field, matching pymilvus / Java / C++ which set it
+  explicitly, and the client's `dbname` metadata header is always sent. Note the
+  modern server flushes at cluster level and the proto marks the per-db fields
+  deprecated.
 - **Retry policy.** `FlushAll` / `GetFlushAllState` go through the standard
   client retry policy (the unified `RetryInterceptor`), matching pymilvus /
   Java / C++ which wrap these RPCs with their retry decorators. No special

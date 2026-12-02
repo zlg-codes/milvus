@@ -19,6 +19,7 @@ package milvusclient
 import (
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -303,13 +304,15 @@ func (t *FlushAllTask) GetFlushAllTs() uint64 {
 	return t.flushAllTs
 }
 
-// FlushAll flushes all data in the current database. It returns a FlushAllTask
-// that can be awaited until the flush completes; the database is carried by the
-// client's dbname metadata header. Matching pymilvus / Java / C++, which wrap
-// their flush-all RPC with the retry decorator, FlushAll goes through the
-// standard retry policy.
+// FlushAll flushes all data. It returns a FlushAllTask that can be awaited until
+// the flush completes. Matching pymilvus / Java / C++, the request carries the
+// current database via the (deprecated) DbName field, and the dbname metadata
+// header is always sent; note the modern server flushes at cluster level and the
+// proto marks the per-db fields deprecated. FlushAll goes through the standard
+// retry policy like the other SDKs.
 func (c *Client) FlushAll(ctx context.Context, option FlushAllOption, callOptions ...grpc.CallOption) (*FlushAllTask, error) {
 	req := option.Request()
+	req.DbName = c.getCurrentDB()
 
 	var task *FlushAllTask
 	err := c.callService(func(milvusService milvuspb.MilvusServiceClient) error {
@@ -328,11 +331,13 @@ func (c *Client) FlushAll(ctx context.Context, option FlushAllOption, callOption
 	return task, err
 }
 
-// GetFlushAllState reports whether all data in the database has been flushed
-// for the given flush-all timestamp. It returns true once the flush-all issued
-// by Client.FlushAll has completed.
+// GetFlushAllState reports whether all data has been flushed for the given
+// flush-all timestamp (the request carries the current database via DbName,
+// matching the sibling SDKs; the dbname metadata header is always sent). It
+// returns true once the flush-all issued by Client.FlushAll has completed.
 func (c *Client) GetFlushAllState(ctx context.Context, option GetFlushAllStateOption, callOptions ...grpc.CallOption) (bool, error) {
 	req := option.Request()
+	req.DbName = c.getCurrentDB()
 
 	var flushed bool
 	err := c.callService(func(milvusService milvuspb.MilvusServiceClient) error {
@@ -516,7 +521,14 @@ func parseOptimizeTargetSize(targetSize string) (int64, string, error) {
 	default:
 		return 0, "", merr.WrapErrParameterInvalidMsg("invalid target size unit: %s", targetSize)
 	}
-	mb := int64(num * multiplier / (1 << 20))
+	// Reject sizes whose MB conversion exceeds int64 (mirroring pymilvus's
+	// _TARGET_SIZE_MAX_MB = (1<<63)-1) so an absurd target fails fast client-side
+	// instead of overflowing on conversion to the wire.
+	mbFloat := num * multiplier / (1 << 20)
+	if mbFloat > float64(math.MaxInt64) {
+		return 0, "", merr.WrapErrParameterInvalidMsg("target size too large: %s", targetSize)
+	}
+	mb := int64(mbFloat)
 	if mb <= 0 {
 		return 0, "", merr.WrapErrParameterInvalidMsg("target size must be at least 1MB: %s", targetSize)
 	}
@@ -563,6 +575,8 @@ type OptimizeResult struct {
 // runs the whole orchestration: wait for vector indexes to build, force-merge
 // compaction with an optional target size, wait for compaction to complete,
 // wait for index rebuild, and refresh the collection load if it is loaded.
+// Await is idempotent: calling it again (or concurrently) returns the cached
+// result instead of re-running the orchestration.
 type OptimizeTask struct {
 	client       *Client
 	collection   string
@@ -571,14 +585,51 @@ type OptimizeTask struct {
 	interval     time.Duration
 
 	mu       sync.RWMutex
+	started  bool
+	done     bool
+	doneChan chan struct{}
+	err      error
 	progress []string
 	result   *OptimizeResult
 }
 
-// Await runs the optimize orchestration to completion, polling every
-// CheckInterval, or until ctx is done. On success it records the result
-// (accessible via Result); on failure it returns the error.
+// Await runs the optimize orchestration once. A second (or concurrent) call
+// returns the cached outcome instead of re-running, preventing duplicate
+// force-merge compactions.
 func (t *OptimizeTask) Await(ctx context.Context) error {
+	t.mu.Lock()
+	if t.done {
+		err := t.err
+		t.mu.Unlock()
+		return err
+	}
+	if t.started {
+		doneChan := t.doneChan
+		t.mu.Unlock()
+		select {
+		case <-doneChan:
+			t.mu.RLock()
+			defer t.mu.RUnlock()
+			return t.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	t.started = true
+	t.mu.Unlock()
+
+	err := t.run(ctx)
+
+	t.mu.Lock()
+	t.done = true
+	t.err = err
+	close(t.doneChan)
+	t.mu.Unlock()
+	return err
+}
+
+// run executes the optimize orchestration.
+func (t *OptimizeTask) run(ctx context.Context) error {
 	coll, err := t.client.DescribeCollection(ctx, NewDescribeCollectionOption(t.collection))
 	if err != nil {
 		return err
@@ -755,5 +806,6 @@ func (c *Client) Optimize(ctx context.Context, option OptimizeOption, callOption
 		targetSizeMB: targetSizeMB,
 		targetSize:   targetSize,
 		interval:     option.CheckInterval(),
+		doneChan:     make(chan struct{}),
 	}, nil
 }
