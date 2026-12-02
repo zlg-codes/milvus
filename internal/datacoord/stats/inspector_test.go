@@ -956,6 +956,8 @@ func (s *statsInspectorSuite) TestStructTextStatsUseChildFieldID() {
 		TypeParams: []*commonpb.KeyValuePair{
 			{Key: common.EnableMatchKey, Value: "true"},
 			{Key: common.EnableAnalyzerKey, Value: "true"},
+			{Key: common.StructSubFieldTextMatchKey, Value: "true"},
+			{Key: common.StructSubFieldAddedKey, Value: "true"},
 		},
 	}
 	schema := &schemapb.CollectionSchema{StructArrayFields: []*schemapb.StructArrayFieldSchema{

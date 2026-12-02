@@ -28,6 +28,89 @@
 namespace milvus::index {
 namespace {
 
+class AllNullStructTextReader final : public IIndexReaderBase,
+                                      public ITextMatchReader,
+                                      public INullReader {
+ public:
+    explicit AllNullStructTextReader(int64_t count) : count_(count) {
+    }
+
+    ReaderCaps
+    Caps() const override {
+        return {.text_match = true, .nested = true};
+    }
+
+    Domain
+    CoordDomain() const override {
+        return Domain::Element;
+    }
+
+    int64_t
+    Count() const override {
+        return count_;
+    }
+
+    DataType
+    ValueType() const override {
+        return DataType::VARCHAR;
+    }
+
+    TargetBitmap
+    MatchQuery(std::string_view, uint32_t) const override {
+        return TargetBitmap(count_);
+    }
+
+    TargetBitmap
+    PhraseMatchQuery(std::string_view, uint32_t) const override {
+        return TargetBitmap(count_);
+    }
+
+    TargetBitmap
+    FuzzyMatchQuery(std::string_view, uint32_t) const override {
+        return TargetBitmap(count_);
+    }
+
+    TargetBitmap
+    IsNull() const override {
+        return TargetBitmap(count_, true);
+    }
+
+    TargetBitmap
+    IsNotNull() const override {
+        return TargetBitmap(count_);
+    }
+
+ private:
+    const int64_t count_;
+};
+
+class AllNullStructTextIndex final : public IIndex {
+ public:
+    explicit AllNullStructTextIndex(int64_t count) : count_(count) {
+        AssertInfo(count >= 0, "negative struct text element count");
+    }
+
+    IndexMetadata
+    Metadata() const override {
+        return {ReaderCaps{.text_match = true, .nested = true},
+                Domain::Element,
+                DataType::VARCHAR,
+                count_};
+    }
+
+    IIndexReaderBasePtr
+    CreateReader(milvus::OpContext*) const override {
+        return std::make_unique<AllNullStructTextReader>(count_);
+    }
+
+    void
+    CancelWarmup() const override {
+    }
+
+ private:
+    const int64_t count_;
+};
+
 int64_t
 ToUsageBytes(size_t bytes) {
     if (bytes > static_cast<size_t>(std::numeric_limits<int64_t>::max())) {
@@ -63,6 +146,11 @@ OwnString(std::string_view value) {
 }
 
 }  // namespace
+
+IndexPtr
+CreateAllNullStructTextIndex(int64_t element_count) {
+    return std::make_shared<AllNullStructTextIndex>(element_count);
+}
 
 TextIndexStorage::TextIndexStorage(
     std::shared_ptr<storage::LocalDirectory> directory,
@@ -182,8 +270,9 @@ TextIndexReader::TextIndexReader(
                       nullptr) {
 }
 
-TextIndex::TextIndex(std::shared_ptr<const TextIndexStorage> storage)
-    : storage_(std::move(storage)) {
+TextIndex::TextIndex(std::shared_ptr<const TextIndexStorage> storage,
+                     Domain domain)
+    : storage_(std::move(storage)), domain_(domain) {
     AssertInfo(
         std::get<std::shared_ptr<const TextIndexStorage>>(storage_) != nullptr,
         "text index requires storage");
@@ -192,7 +281,8 @@ TextIndex::TextIndex(std::shared_ptr<const TextIndexStorage> storage)
 TextIndex::TextIndex(
     std::shared_ptr<cachinglayer::CacheSlot<TextIndexStorage>> slot,
     IndexMetadata metadata)
-    : storage_(CachedStorage{std::move(slot), metadata}) {
+    : storage_(CachedStorage{std::move(slot), metadata}),
+      domain_(metadata.domain) {
     AssertInfo(std::get<CachedStorage>(storage_).slot != nullptr,
                "text index requires a cache slot");
     AssertInfo(!metadata.count || *metadata.count >= 0,
@@ -234,10 +324,11 @@ TextIndex::Metadata() const {
         return cached->metadata;
     const auto& storage =
         *std::get<std::shared_ptr<const TextIndexStorage>>(storage_);
-    return {ReaderCaps{.text_match = true},
-            Domain::Row,
-            storage.value_type_,
-            storage.count_};
+    return {
+        ReaderCaps{.text_match = true, .nested = domain_ == Domain::Element},
+        domain_,
+        storage.value_type_,
+        storage.count_};
 }
 
 IIndexReaderBasePtr
@@ -304,7 +395,7 @@ TextIndexReader::Caps() const {
 
 Domain
 TextIndexReader::CoordDomain() const {
-    return Domain::Row;
+    return index_->Metadata().domain;
 }
 
 int64_t

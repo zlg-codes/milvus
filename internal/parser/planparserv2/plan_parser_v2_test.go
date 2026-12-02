@@ -6173,6 +6173,7 @@ func TestStructTextMatchOperand(t *testing.T) {
 	field := schema.StructArrayFields[0].Fields[0]
 	field.ElementNullable = true
 	field.TypeParams = []*commonpb.KeyValuePair{{Key: common.EnableMatchKey, Value: "true"}, {Key: common.EnableAnalyzerKey, Value: "true"}}
+	field.TypeParams = append(field.TypeParams, &commonpb.KeyValuePair{Key: common.StructSubFieldTextMatchKey, Value: "true"})
 	helper, err := typeutil.CreateSchemaHelper(schema)
 	require.NoError(t, err)
 	for _, filter := range []string{
@@ -6205,6 +6206,11 @@ func TestStructTextMatchOperand(t *testing.T) {
 	}
 	_, err = ParseExpr(newTestSchemaHelper(t), `ELEMENT_FILTER(struct_array, TEXT_MATCH($[sub_str], "x"))`, nil)
 	require.ErrorContains(t, err, "does not enable match")
+	field.TypeParams = field.TypeParams[:2]
+	legacyHelper, err := typeutil.CreateSchemaHelper(schema)
+	require.NoError(t, err)
+	_, err = ParseExpr(legacyHelper, `MATCH_ANY(struct_array, TEXT_MATCH($[sub_str], "x"))`, nil)
+	require.ErrorContains(t, err, "does not enable match", "formerly ignored flags do not activate legacy children")
 }
 
 func TestElementConstantsOnFlattenedStruct(t *testing.T) {

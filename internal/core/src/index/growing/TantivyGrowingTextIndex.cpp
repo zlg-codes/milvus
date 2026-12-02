@@ -74,7 +74,8 @@ TantivyGrowingTextIndex::TantivyGrowingTextIndex(const char* unique_id,
                                                  const char* analyzer_name,
                                                  const char* analyzer_params,
                                                  DataType value_type,
-                                                 int64_t commit_interval_in_ms)
+                                                 int64_t commit_interval_in_ms,
+                                                 Domain domain)
     : writer_(std::make_shared<milvus::tantivy::TantivyIndexWrapper>(
           RequireCString(unique_id, "field name"),
           /*in_ram=*/true,
@@ -87,7 +88,8 @@ TantivyGrowingTextIndex::TantivyGrowingTextIndex(const char* unique_id,
           WriterMemoryBudget(commit_interval_in_ms),
           /*enable_background_merge=*/true)),
       commit_policy_(commit_interval_in_ms),
-      value_type_(value_type) {
+      value_type_(value_type),
+      domain_(domain) {
     AssertInfo(IsStringDataType(value_type_),
                "growing Tantivy text requires a string value type, got {}",
                static_cast<int>(value_type_));
@@ -161,13 +163,14 @@ TantivyGrowingTextIndex::PublishCommitted() {
                count,
                document_count_);
     const auto payload_bytes = TextIndexRamPayloadBytes(*snapshot);
-    auto index = std::make_shared<TextIndex>(nullptr,
-                                             std::move(snapshot),
-                                             validity_.Freeze(),
-                                             count,
-                                             value_type_,
-                                             /*file_backed=*/false,
-                                             payload_bytes);
+    auto storage = std::make_shared<TextIndexStorage>(nullptr,
+                                                      std::move(snapshot),
+                                                      validity_.Freeze(),
+                                                      count,
+                                                      value_type_,
+                                                      /*file_backed=*/false,
+                                                      payload_bytes);
+    auto index = std::make_shared<TextIndex>(std::move(storage), domain_);
     PublishSnapshot(std::move(index), committed_end_);
     published_end_ = committed_end_;
     commit_policy_.NoteCommitted();

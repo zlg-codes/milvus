@@ -57,13 +57,10 @@ type createCollectionTask struct {
 	header          *message.CreateCollectionMessageHeader
 	body            *message.CreateCollectionRequest
 	preserveFieldID bool
-	// allowStructSubFieldOriginMarker accepts the internal origin marker on
-	// struct sub-fields. Only restore from a snapshot sets it: that restore
-	// copies segments as they are, so the sub-fields added after their struct
-	// still lack columns in old segments and must keep the marker. Every
-	// CreateCollection request, with or without preserve_field_ids, is rejected
-	// when it carries the marker.
-	allowStructSubFieldOriginMarker bool
+	// Only snapshot restore accepts persisted provenance and text-admission
+	// markers. It preserves their presence or absence along with the segments.
+	// Public CreateCollection rejects them even with preserve_field_ids.
+	allowInternalStructSubFieldParams bool
 
 	// heldFileResourceIds tracks file resources whose refCnt was incremented
 	// during validation, to be released if the task fails before Broadcast.
@@ -202,12 +199,15 @@ func (t *createCollectionTask) validateSchema(ctx context.Context, schema *schem
 		return err
 	}
 
-	if t.allowStructSubFieldOriginMarker {
+	if t.allowInternalStructSubFieldParams {
 		if err := validateRestoredStructSubFieldOriginMarkers(schema.GetStructArrayFields()); err != nil {
 			return err
 		}
+		if err := schemautil.ValidateRestoredStructSubFieldTextMatch(schema.GetStructArrayFields()); err != nil {
+			return err
+		}
 	} else {
-		if err := rejectStructSubFieldOriginMarkers(schema.GetStructArrayFields()); err != nil {
+		if err := rejectInternalStructSubFieldParams(schema.GetStructArrayFields()); err != nil {
 			return err
 		}
 	}
@@ -218,6 +218,7 @@ func (t *createCollectionTask) validateSchema(ctx context.Context, schema *schem
 		if err := schemautil.ValidateStructSubFieldsTextMatch(schema.GetStructArrayFields()); err != nil {
 			return err
 		}
+		schemautil.MarkStructSubFieldsTextMatch(schema.GetStructArrayFields())
 	}
 	if err := checkStructArrayFieldSchema(schema.GetStructArrayFields()); err != nil {
 		return err

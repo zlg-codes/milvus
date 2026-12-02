@@ -389,7 +389,9 @@ TEST_F(BuildSessionTest, StructTextRoundTripsElementDocuments) {
     auto* schema = info.mutable_field_schema();
     schema->set_name("reviews[body]");
     schema->set_element_type(schemapb::DataType::VarChar);
-    for (const char* key : {"enable_analyzer", "enable_match"}) {
+    for (const char* key : {"enable_analyzer",
+                            "enable_match",
+                            "__struct_sub_field_text_match__"}) {
         auto* parameter = schema->add_type_params();
         parameter->set_key(key);
         parameter->set_value("true");
@@ -430,12 +432,50 @@ TEST_F(BuildSessionTest, StructTextRoundTripsElementDocuments) {
          {INDEX_NUM_ROWS_KEY, info.num_rows()}});
     auto reader = loader.CreateIndex(nullptr)->CreateReader(nullptr);
     ASSERT_EQ(reader->Count(), 5);
+    EXPECT_EQ(reader->CoordDomain(), index::Domain::Element);
+    EXPECT_TRUE(reader->Caps().nested);
     const auto& text = dynamic_cast<const index::ITextMatchReader&>(*reader);
     const auto hits = text.PhraseMatchQuery("new york", 50);
     ASSERT_EQ(hits.size(), 5);
     EXPECT_EQ(hits.count(), 2);
     EXPECT_TRUE(hits[2]);
     EXPECT_TRUE(hits[3]);
+}
+
+TEST_F(BuildSessionTest, StructTextRejectsUnknownMissingRowPositions) {
+    auto info =
+        BuildInfo(schemapb::DataType::Array, index::INVERTED_INDEX_TYPE, 4, 3);
+    auto* schema = info.mutable_field_schema();
+    schema->set_name("reviews[body]");
+    schema->set_element_type(schemapb::DataType::VarChar);
+    schema->set_nullable(true);
+    for (const auto* key : {"enable_analyzer",
+                            "enable_match",
+                            "__struct_sub_field_text_match__"}) {
+        auto* param = schema->add_type_params();
+        param->set_key(key);
+        param->set_value("true");
+    }
+    info.add_insert_files(InsertPath());
+    auto prepared = AdaptBuildIndexInfo(info, BuildPurpose::TextIndex);
+    std::vector<Array> rows;
+    for (const auto* value : {"first", "last"}) {
+        ScalarFieldProto array;
+        array.mutable_string_data()->add_data(value);
+        rows.emplace_back(array);
+    }
+    auto data = std::make_shared<FieldData<Array>>(DataType::ARRAY, true);
+    const uint8_t valid = 0b11;
+    data->FillFieldData(rows.data(), &valid, rows.size(), 0);
+    WriteInsert(prepared.file_manager_context, data);
+    BuildSession session(std::move(prepared.request),
+                         prepared.file_manager_context);
+    try {
+        session.BuildFromSource();
+        FAIL() << "partial struct text input must not be prefix padded";
+    } catch (const SegcoreError& error) {
+        EXPECT_EQ(error.get_error_code(), DataFormatBroken);
+    }
 }
 
 TEST_F(BuildSessionTest, EmptyNestedSourceSkipsPersistence) {
