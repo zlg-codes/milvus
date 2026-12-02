@@ -557,6 +557,17 @@ func (st *statsTask) createTextIndex(ctx context.Context,
 		return result, nil
 	}
 
+	textFields := lo.Filter(typeutil.GetAllFieldSchemas(st.req.GetSchema()), func(field *schemapb.FieldSchema, _ int) bool {
+		return schemautil.BuildTextStats(field)
+	})
+	missingFields, err := util.MissingStructTextIndexFields(ctx, st.req.GetSchema(), util.TextIndexSource{
+		StorageVersion: st.req.GetStorageVersion(), Manifest: st.manifestPath, InsertLogs: insertBinlogs,
+		StorageConfig: storageConfig, CollectionID: collectionID, PartitionID: partitionID, SegmentID: segmentID,
+		PluginContext: st.pluginContext,
+	})
+	if err != nil {
+		return err
+	}
 	newStorageConfig, err := ParseStorageConfig(storageConfig)
 	if err != nil {
 		return err
@@ -568,11 +579,17 @@ func (st *statsTask) createTextIndex(ctx context.Context,
 		textIndexLogs = make(map[int64]*datapb.TextIndexStats)
 	)
 	baseManifest := st.req.GetManifestPath()
+	for fieldID := range missingFields {
+		textIndexLogs[fieldID] = &datapb.TextIndexStats{
+			FieldID: fieldID, Version: version, BuildID: taskID, AllRowsNull: true,
+			CurrentScalarIndexVersion: common.ClampScalarIndexVersion(st.req.GetCurrentScalarIndexVersion()),
+		}
+	}
 
 	eg, egCtx := errgroup.WithContext(ctx)
 
 	var analyzerExtraInfo string
-	if len(st.req.GetFileResources()) > 0 && fileresource.GlobalFileManager.Mode() == fileresource.RefMode {
+	if len(missingFields) < len(textFields) && len(st.req.GetFileResources()) > 0 && fileresource.GlobalFileManager.Mode() == fileresource.RefMode {
 		err := fileresource.GlobalFileManager.Download(ctx, st.cm, st.req.GetFileResources()...)
 		if err != nil {
 			return err
@@ -584,9 +601,9 @@ func (st *statsTask) createTextIndex(ctx context.Context,
 		}
 	}
 
-	for _, field := range typeutil.GetAllFieldSchemas(st.req.GetSchema()) {
+	for _, field := range textFields {
 		field := field
-		if !schemautil.BuildTextStats(field) {
+		if _, missing := missingFields[field.GetFieldID()]; missing {
 			continue
 		}
 		log.Info(ctx, "field enable match, ready to create text index", mlog.Int64("field id", field.GetFieldID()))

@@ -134,6 +134,7 @@ func TestSegmentManifestRoundTrip(t *testing.T) {
 			},
 		},
 		TextIndexFiles: map[int64]*datapb.TextIndexStats{
+			103: {FieldID: 103, AllRowsNull: true},
 			101: {
 				FieldID:                   101,
 				Version:                   11,
@@ -190,6 +191,8 @@ func TestSegmentManifestRoundTrip(t *testing.T) {
 	assert.Equal(t, segment.GetStartPosition().GetTimestamp(), parsed.GetStartPosition().GetTimestamp())
 	assert.Equal(t, segment.GetDmlPosition().GetMsgGroup(), parsed.GetDmlPosition().GetMsgGroup())
 	assert.Equal(t, segment.GetTextIndexFiles()[101].GetFiles(), parsed.GetTextIndexFiles()[101].GetFiles())
+	require.True(t, parsed.GetTextIndexFiles()[103].GetAllRowsNull())
+	require.Empty(t, parsed.GetTextIndexFiles()[103].GetFiles())
 	assert.Equal(t, segment.GetJsonKeyIndexFiles()[102].GetJsonKeyStatsDataFormat(), parsed.GetJsonKeyIndexFiles()[102].GetJsonKeyStatsDataFormat())
 
 	_, err = ParseSegmentManifest(data, SnapshotFormatVersion+1)

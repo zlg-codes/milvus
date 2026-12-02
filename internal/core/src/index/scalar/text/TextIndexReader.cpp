@@ -28,6 +28,89 @@
 namespace milvus::index {
 namespace {
 
+class AllNullStructTextReader final : public IIndexReaderBase,
+                                      public ITextMatchReader,
+                                      public INullReader {
+ public:
+    explicit AllNullStructTextReader(int64_t count) : count_(count) {
+    }
+
+    ReaderCaps
+    Caps() const override {
+        return {.text_match = true, .nested = true};
+    }
+
+    Domain
+    CoordDomain() const override {
+        return Domain::Element;
+    }
+
+    int64_t
+    Count() const override {
+        return count_;
+    }
+
+    DataType
+    ValueType() const override {
+        return DataType::VARCHAR;
+    }
+
+    TargetBitmap
+    MatchQuery(std::string_view, uint32_t) const override {
+        return TargetBitmap(count_);
+    }
+
+    TargetBitmap
+    PhraseMatchQuery(std::string_view, uint32_t) const override {
+        return TargetBitmap(count_);
+    }
+
+    TargetBitmap
+    FuzzyMatchQuery(std::string_view, uint32_t) const override {
+        return TargetBitmap(count_);
+    }
+
+    TargetBitmap
+    IsNull() const override {
+        return TargetBitmap(count_, true);
+    }
+
+    TargetBitmap
+    IsNotNull() const override {
+        return TargetBitmap(count_);
+    }
+
+ private:
+    const int64_t count_;
+};
+
+class AllNullStructTextIndex final : public IIndex {
+ public:
+    explicit AllNullStructTextIndex(int64_t count) : count_(count) {
+        AssertInfo(count >= 0, "negative struct text element count");
+    }
+
+    IndexMetadata
+    Metadata() const override {
+        return {ReaderCaps{.text_match = true, .nested = true},
+                Domain::Element,
+                DataType::VARCHAR,
+                count_};
+    }
+
+    IIndexReaderBasePtr
+    CreateReader(milvus::OpContext*) const override {
+        return std::make_unique<AllNullStructTextReader>(count_);
+    }
+
+    void
+    CancelWarmup() const override {
+    }
+
+ private:
+    const int64_t count_;
+};
+
 int64_t
 ToUsageBytes(size_t bytes) {
     if (bytes > static_cast<size_t>(std::numeric_limits<int64_t>::max())) {
@@ -63,6 +146,11 @@ OwnString(std::string_view value) {
 }
 
 }  // namespace
+
+IndexPtr
+CreateAllNullStructTextIndex(int64_t element_count) {
+    return std::make_shared<AllNullStructTextIndex>(element_count);
+}
 
 TextIndexStorage::TextIndexStorage(
     std::shared_ptr<storage::LocalDirectory> directory,

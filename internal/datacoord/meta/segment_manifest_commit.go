@@ -288,6 +288,14 @@ func (m *Meta) commitSegmentManifestLocked(ctx context.Context, commit SegmentMa
 		// at the removed column's data: retract them atomically with the pointer
 		// so the next stats pass rebuilds from the replacement values.
 		commit.CatalogMutation.TextStats, commit.CatalogMutation.JSONKeyStats = clearedStatsForDroppedColumns(segment, commit, commit.CatalogMutation.TextStats, commit.CatalogMutation.JSONKeyStats)
+		textStats, invalidated := clearedAllNullTextStatsForAddedColumns(segment, commit, commit.CatalogMutation.TextStats)
+		commit.CatalogMutation.TextStats = textStats
+		if len(invalidated) > 0 {
+			updates := *commit.Mutation.Updates
+			// Put invalidations first so explicit new stats in this transaction win.
+			updates.Stats = append(invalidated, updates.Stats...)
+			commit.Mutation.Updates = &updates
+		}
 	}
 	commit.CatalogMutation.SegmentIndexes = m.retractReplacedColumnIndexRecords(commit, removalIndexIDs)
 
@@ -830,6 +838,37 @@ func clearedStatsForDroppedColumns(segment *SegmentInfo, commit SegmentManifestC
 		}
 	}
 	return textStats, jsonKeyStats
+}
+
+// Materializing a formerly absent column retires its file-free completion.
+// The next stats task builds from the new physical data; a fresh persistent
+// result supplied in the same commit already satisfies that requirement.
+func clearedAllNullTextStatsForAddedColumns(segment *SegmentInfo, commit SegmentManifestCommit, textStats map[int64]*datapb.TextIndexStats) (map[int64]*datapb.TextIndexStats, []packed.StatEntry) {
+	if commit.Mutation.Type != ManifestMutationCommitUpdates || commit.Mutation.Updates == nil {
+		return textStats, nil
+	}
+	var invalidated []packed.StatEntry
+	retired := make(map[int64]struct{})
+	for _, group := range commit.Mutation.Updates.ColumnGroups {
+		for _, fieldID := range droppedColumnFieldIDs(group.Columns) {
+			if !segment.GetTextStatsLogs()[fieldID].GetAllRowsNull() {
+				continue
+			}
+			if fresh, supplied := textStats[fieldID]; supplied && fresh != nil && !fresh.GetAllRowsNull() {
+				continue
+			}
+			if _, ok := retired[fieldID]; ok {
+				continue
+			}
+			if textStats == nil {
+				textStats = make(map[int64]*datapb.TextIndexStats)
+			}
+			textStats[fieldID] = nil
+			retired[fieldID] = struct{}{}
+			invalidated = append(invalidated, packed.InvalidatedTextIndexStatEntry(fieldID))
+		}
+	}
+	return textStats, invalidated
 }
 
 func commitDropsColumns(commit SegmentManifestCommit) bool {

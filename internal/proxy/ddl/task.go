@@ -508,6 +508,11 @@ func (t *CreateCollectionTask) PreExecute(ctx context.Context) error {
 	}
 
 	for _, structArrayField := range t.schema.StructArrayFields {
+		for _, field := range structArrayField.GetFields() {
+			if err := schemautil.RejectInternalFieldTypeParams(field); err != nil {
+				return err
+			}
+		}
 		if err := ValidateStructArrayField(structArrayField, t.schema); err != nil {
 			return err
 		}
@@ -789,6 +794,9 @@ func validateAddStructFieldRequest(schema *schemapb.CollectionSchema, structFiel
 
 func validateAddStructSubFieldProperties(structFieldSchema *schemapb.StructArrayFieldSchema) error {
 	for _, subField := range structFieldSchema.GetFields() {
+		if err := schemautil.RejectInternalFieldTypeParams(subField); err != nil {
+			return err
+		}
 		if funcutil.SliceContain([]string{common.RowIDFieldName, common.TimeStampFieldName, common.MetaFieldName, common.NamespaceFieldName, common.VirtualPKFieldName}, subField.GetName()) {
 			return merr.WrapErrParameterInvalidMsg("not support to add system field, field name = %s", subField.GetName())
 		}
@@ -2590,14 +2598,17 @@ func (t *AlterCollectionFieldTask) PreExecute(ctx context.Context) error {
 	}
 
 	t.Properties = updatePropertiesKeys(t.Properties)
+	keys := make([]string, 0, len(t.Properties)+len(t.DeleteKeys))
+	for _, prop := range t.Properties {
+		keys = append(keys, prop.GetKey())
+	}
+	for _, key := range t.DeleteKeys {
+		keys = append(keys, updateKey(key))
+	}
+	if err := schemautil.RejectInternalFieldTypeParamKeys(t.FieldName, keys...); err != nil {
+		return err
+	}
 	if target := schemautil.StructAlterTarget(collSchema.CollectionSchema, t.FieldName); target != "" {
-		keys := make([]string, 0, len(t.Properties)+len(t.DeleteKeys))
-		for _, prop := range t.Properties {
-			keys = append(keys, prop.GetKey())
-		}
-		for _, key := range t.DeleteKeys {
-			keys = append(keys, updateKey(key))
-		}
 		if err := schemautil.ValidateStructFieldAlterKeys(target, t.FieldName, keys); err != nil {
 			return err
 		}

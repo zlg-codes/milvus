@@ -28,6 +28,7 @@ import (
 	"github.com/milvus-io/milvus/internal/datacoord/meta"
 	"github.com/milvus-io/milvus/internal/storage"
 	"github.com/milvus-io/milvus/internal/storagev2/packed"
+	"github.com/milvus-io/milvus/pkg/v3/common"
 	"github.com/milvus-io/milvus/pkg/v3/proto/datapb"
 	"github.com/milvus-io/milvus/pkg/v3/proto/indexpb"
 	"github.com/milvus-io/milvus/pkg/v3/taskcommon"
@@ -173,7 +174,12 @@ func TestStatsTargetFields(t *testing.T) {
 		StructArrayFields: []*schemapb.StructArrayFieldSchema{{
 			FieldID: 107, Name: "reviews", Fields: []*schemapb.FieldSchema{{
 				FieldID: 108, Name: "reviews[body]", DataType: schemapb.DataType_Array, ElementType: schemapb.DataType_VarChar,
-				TypeParams: []*commonpb.KeyValuePair{{Key: "enable_analyzer", Value: "true"}, {Key: "enable_match", Value: "true"}},
+				TypeParams: []*commonpb.KeyValuePair{
+					{Key: "enable_analyzer", Value: "true"},
+					{Key: "enable_match", Value: "true"},
+					{Key: common.StructSubFieldTextMatchKey, Value: "true"},
+					{Key: common.StructSubFieldAddedKey, Value: "true"},
+				},
 			}},
 		}},
 		Functions: []*schemapb.FunctionSchema{{

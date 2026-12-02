@@ -418,6 +418,8 @@ func TestProjectDescribeCollectionSchemaStripsStructSubFieldOriginMarker(t *test
 		TypeParams: []*commonpb.KeyValuePair{{Key: common.MaxCapacityKey, Value: "16"}},
 	}
 	schemautil.MarkAddedStructSubField(added)
+	added.ElementType = schemapb.DataType_VarChar
+	schemautil.MarkStructSubFieldTextMatch(added)
 	source := &schemapb.CollectionSchema{
 		Name: "collection",
 		StructArrayFields: []*schemapb.StructArrayFieldSchema{{
@@ -439,6 +441,7 @@ func TestProjectDescribeCollectionSchemaStripsStructSubFieldOriginMarker(t *test
 		assert.Equal(t, []*commonpb.KeyValuePair{{Key: common.MaxCapacityKey, Value: "16"}}, field.GetTypeParams())
 	}
 	assert.True(t, schemautil.IsAddedStructSubField(added), "the cached schema keeps the marker")
+	assert.Len(t, added.GetTypeParams(), 3, "the cached schema keeps both internal markers")
 }
 
 func TestDescribeCollectionCachedAndRemoteProjectionEquivalent(t *testing.T) {

@@ -6295,6 +6295,16 @@ func TestCreateCollectionTaskRejectsStructSubFieldTextMatch(t *testing.T) {
 	}
 }
 
+func TestProxyRejectsInternalStructTextMatchParam(t *testing.T) {
+	field := &schemapb.FieldSchema{
+		Name: "body", DataType: schemapb.DataType_Array, ElementType: schemapb.DataType_VarChar,
+		TypeParams: []*commonpb.KeyValuePair{{Key: common.StructSubFieldTextMatchKey, Value: "true"}},
+	}
+	require.ErrorContains(t, ValidateField(field, &schemapb.CollectionSchema{}), "is reserved")
+	parent := &schemapb.StructArrayFieldSchema{Name: "reviews", Fields: []*schemapb.FieldSchema{field}}
+	require.ErrorContains(t, validateAddStructSubFieldProperties(parent), "is reserved")
+}
+
 // TestCreateCollectionTaskPreserveFieldIDs pins the proxy side of the
 // preserve_field_ids contract: the dynamic and namespace fields must match
 // schema flags and carry source field IDs only under preserve_field_ids=true,
@@ -6565,7 +6575,7 @@ func TestCreateCollectionTaskWithStructArrayField(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf("%s[sub_text_array]", testStructArrayField), subFields[0].Name)
 		assert.Equal(t, schemapb.DataType_Array, subFields[0].DataType)
 		assert.Equal(t, schemapb.DataType_VarChar, subFields[0].ElementType)
-		assert.True(t, typeutil.IsTextMatchEnabled(subFields[0]))
+		assert.False(t, typeutil.IsTextMatchEnabled(subFields[0]), "Proxy validates raw flags; RootCoord stamps admission before committing DDL")
 
 		// sub_int_array -> testStructArrayField[sub_int_array]
 		assert.Equal(t, fmt.Sprintf("%s[sub_int_array]", testStructArrayField), subFields[1].Name)

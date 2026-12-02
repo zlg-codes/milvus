@@ -869,6 +869,19 @@ BuildSession::Materialize() {
             AssertInfo(outcome != storage::VisitOutcome::Stopped,
                        "always-continue {} visitor stopped early",
                        label);
+            // A short struct child cannot reveal where its missing rows
+            // belong or how many sibling elements those rows contain.
+            // Prefix padding would silently change document coordinates.
+            if (req_.family == index::families::kText &&
+                field_spec_.field_type == DataType::ARRAY &&
+                decoded_rows != req_.expected_rows) {
+                ThrowInfo(DataFormatBroken,
+                          "struct text field {} decoded {} of {} segment "
+                          "rows; missing row positions are unknown",
+                          req_.field_id.get(),
+                          decoded_rows,
+                          req_.expected_rows);
+            }
             return decoded_rows;
         };
 

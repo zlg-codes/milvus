@@ -334,6 +334,10 @@ func TestStatsResolverManifest(t *testing.T) {
 				"memory_size": "2048",
 			},
 		},
+		{
+			Key:      "text_index.401",
+			Metadata: map[string]string{"version": "7", "build_id": "9001", "all_rows_null": "true"},
+		},
 	})
 	require.NoError(t, err)
 
@@ -376,6 +380,9 @@ func TestStatsResolverManifest(t *testing.T) {
 		require.Contains(t, result.TextIndexStats, int64(400))
 		assert.Equal(t, []string{"milvus_packed_inverted_index.v3"}, result.TextIndexStats[400].GetFiles())
 		assert.Equal(t, int64(7), result.TextIndexStats[400].GetVersion())
+		require.Contains(t, result.TextIndexStats, int64(401))
+		assert.True(t, result.TextIndexStats[401].GetAllRowsNull())
+		assert.Empty(t, result.TextIndexStats[401].GetFiles())
 		assert.Equal(t, filepath.ToSlash(filepath.Dir(textPath)), filepath.ToSlash(result.TextBasePaths[400]))
 	})
 
@@ -392,5 +399,32 @@ func TestStatsResolverManifest(t *testing.T) {
 		assert.Equal(t, int64(7), result.JSONKeyStats[300].GetVersion())
 		assert.Equal(t, int64(7000), result.JSONKeyStats[300].GetBuildID())
 		assert.Equal(t, int64(3), result.JSONKeyStats[300].GetJsonKeyStatsDataFormat())
+	})
+
+	t.Run("materialization invalidates file-free completion durably", func(t *testing.T) {
+		base, version, err := UnmarshalManifestPath(newManifest)
+		require.NoError(t, err)
+		materialized, err := CommitManifestUpdates(base, version, storageConfig, &ManifestUpdates{
+			ColumnGroups: []ColumnGroupEntry{{
+				Columns: []string{"401"}, Format: "parquet",
+				Files: []ColumnGroupFileEntry{{Path: filepath.Join(bp, "materialized.parquet"), EndIndex: 10}},
+			}},
+			Stats: []StatEntry{InvalidatedTextIndexStatEntry(401)},
+		})
+		require.NoError(t, err)
+		stats, _, err := NewStatsResolver(materialized, storageConfig).
+			WithTextStatsLogs(map[int64]*datapb.TextIndexStats{401: {FieldID: 401, AllRowsNull: true}}).
+			TextAndJSONIndexStats()
+		require.NoError(t, err)
+		require.NotContains(t, stats, int64(401), "manifest-only and snapshot readers must not revive the old completion")
+		rebuilt, err := AddStatsToManifest(materialized, storageConfig, TextIndexStatEntries(map[int64]*datapb.TextIndexStats{
+			401: {FieldID: 401, BuildID: 9002, Files: []string{filepath.Join(bp, "_stats/text_index.401/new.v3")}},
+		}, 3))
+		require.NoError(t, err)
+		stats, _, err = NewStatsResolver(rebuilt, storageConfig).TextAndJSONIndexStats()
+		require.NoError(t, err)
+		require.Contains(t, stats, int64(401))
+		require.False(t, stats[401].GetAllRowsNull())
+		require.NotEmpty(t, stats[401].GetFiles(), "a persistent rebuild replaces the invalidation")
 	})
 }
