@@ -33,6 +33,7 @@
 #include "common/Consts.h"
 #include "common/EasyAssert.h"
 #include "common/FieldMeta.h"
+#include "common/Schema.h"
 #include "index/Families.h"
 #include "index/Meta.h"
 #include "index/ParamUtils.h"
@@ -825,42 +826,108 @@ BuildSession::Materialize() {
                                        int64_t row_limit,
                                        const auto& consume) {
             int64_t decoded_rows = 0;
-            const auto outcome = VisitBuildField(
-                req_.source,
-                nullptr,
-                false,
-                req_.field_id,
-                field_spec_.field_type,
-                field_spec_.element_type,
-                file_manager_context_.indexMeta.dim,
-                file_manager_context_.fieldDataMeta,
-                file_manager_context_,
-                [&](FieldDataPtr batch) {
-                    AssertInfo(batch != nullptr,
-                               "{} source produced a null field-data batch",
-                               label);
-                    const auto rows = batch->Length();
-                    if (rows > static_cast<size_t>(row_limit - decoded_rows)) {
-                        ThrowInfo(DataFormatBroken,
-                                  "{} source decoded more than {} rows",
-                                  label,
-                                  row_limit);
-                    }
-                    decoded_rows += static_cast<int64_t>(rows);
-                    consume(std::move(batch));
-                    return storage::VisitControl::Continue;
-                },
-                manifest_inflight_bytes,
-                text_array_type);
+            const auto consume_batch = [&](FieldDataPtr batch) {
+                AssertInfo(batch != nullptr,
+                           "{} source produced a null field-data batch",
+                           label);
+                const auto rows = batch->Length();
+                if (rows > static_cast<size_t>(row_limit - decoded_rows)) {
+                    ThrowInfo(DataFormatBroken,
+                              "{} source decoded more than {} rows",
+                              label,
+                              row_limit);
+                }
+                decoded_rows += static_cast<int64_t>(rows);
+                consume(std::move(batch));
+                return storage::VisitControl::Continue;
+            };
+            const auto outcome =
+                VisitBuildField(req_.source,
+                                nullptr,
+                                false,
+                                req_.field_id,
+                                field_spec_.field_type,
+                                field_spec_.element_type,
+                                file_manager_context_.indexMeta.dim,
+                                file_manager_context_.fieldDataMeta,
+                                file_manager_context_,
+                                consume_batch,
+                                manifest_inflight_bytes,
+                                text_array_type);
             AssertInfo(outcome != storage::VisitOutcome::Stopped,
                        "always-continue {} visitor stopped early",
                        label);
+            const auto& field =
+                file_manager_context_.fieldDataMeta.field_schema;
+            const bool struct_text =
+                req_.family == index::families::kText &&
+                field_spec_.field_type == DataType::ARRAY &&
+                IsStructSubField(field.name());
+            const auto* v1 = std::get_if<V1BinlogBuildSource>(&req_.source);
+            const bool field_missing =
+                outcome == storage::VisitOutcome::FieldMissing ||
+                (v1 != nullptr && v1->files.empty());
+            if (struct_text && field_missing && decoded_rows == 0 &&
+                file_manager_context_.struct_text_source.has_value()) {
+                const auto& source = *file_manager_context_.struct_text_source;
+                if (source.sibling_field_schema.has_value()) {
+                    const auto& sibling_schema = *source.sibling_field_schema;
+                    const auto sibling_meta =
+                        FieldMeta::ParseFrom(sibling_schema);
+                    AssertInfo(GetStructNameForArrayField(sibling_meta) ==
+                                       GetStructNameForArrayField(
+                                           FieldMeta::ParseFrom(field)) &&
+                                   sibling_schema.fieldid() != field.fieldid(),
+                               "struct text shape source is not a different "
+                               "child of the same struct");
+                    auto sibling_field = file_manager_context_.fieldDataMeta;
+                    sibling_field.field_id = sibling_schema.fieldid();
+                    sibling_field.field_schema = sibling_schema;
+                    std::optional<proto::schema::TypeSchema> sibling_array_type;
+                    if (sibling_meta.get_data_type() == DataType::ARRAY &&
+                        sibling_meta.is_native_list_array()) {
+                        sibling_array_type =
+                            sibling_meta.get_array_type_schema();
+                    }
+                    const auto sibling_outcome = VisitBuildField(
+                        req_.source,
+                        &source.sibling_insert_files,
+                        true,
+                        sibling_meta.get_id(),
+                        sibling_meta.get_data_type(),
+                        sibling_meta.get_element_type(),
+                        IsVectorDataType(sibling_meta.get_data_type())
+                            ? sibling_meta.get_dim()
+                            : 1,
+                        sibling_field,
+                        file_manager_context_,
+                        [&](FieldDataPtr batch) {
+                            return consume_batch(
+                                storage::CreateMissingStructTextFieldData(
+                                    field, batch->Length(), batch));
+                        },
+                        manifest_inflight_bytes,
+                        sibling_array_type);
+                    if (sibling_outcome != storage::VisitOutcome::Exhausted) {
+                        ThrowInfo(
+                            DataFormatBroken,
+                            "struct text shape source field {} is missing",
+                            sibling_schema.fieldid());
+                    }
+                } else {
+                    while (decoded_rows < row_limit) {
+                        const auto rows = MissingBatchRows(
+                            field_spec_.estimated_missing_row_bytes,
+                            row_limit - decoded_rows);
+                        consume_batch(storage::CreateMissingStructTextFieldData(
+                            field, rows));
+                    }
+                }
+            }
             // A short struct child cannot reveal where its missing rows
             // belong or how many sibling elements those rows contain.
             // Prefix padding would silently change document coordinates.
-            if (req_.family == index::families::kText &&
-                field_spec_.field_type == DataType::ARRAY &&
-                decoded_rows != req_.expected_rows) {
+            if (struct_text && decoded_rows != req_.expected_rows) {
                 ThrowInfo(DataFormatBroken,
                           "struct text field {} decoded {} of {} segment "
                           "rows; missing row positions are unknown",

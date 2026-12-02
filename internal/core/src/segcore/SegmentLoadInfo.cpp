@@ -957,20 +957,7 @@ SegmentLoadInfo::ComputeDiffTextIndexes(LoadDiff& diff,
         }
     }
     // Also include text indexes created from raw data
-    std::set<FieldId> materialized_text_fields;
-    std::optional<std::set<FieldId>> row_columns;
     for (const auto& field_id : created_text_indexes_) {
-        if (IsFieldFilledWithDefault(field_id) &&
-            new_info.HasFieldInSchema(field_id) &&
-            (*fields)[field_id].is_struct_varchar()) {
-            if (!row_columns) {
-                row_columns = new_info.GetRowColumnFieldIds();
-            }
-            if (row_columns->count(field_id) != 0) {
-                materialized_text_fields.insert(field_id);
-                continue;
-            }
-        }
         current_text_indexed.insert(field_id);
     }
 
@@ -1017,8 +1004,7 @@ SegmentLoadInfo::ComputeDiffTextIndexes(LoadDiff& diff,
         }
         // Skip if already created from raw data
         if (created_text_indexes_.find(field_id) !=
-                created_text_indexes_.end() &&
-            materialized_text_fields.count(field_id) == 0) {
+            created_text_indexes_.end()) {
             continue;
         }
         diff.text_indexes_to_create.insert(field_id);

@@ -560,7 +560,7 @@ func (st *statsTask) createTextIndex(ctx context.Context,
 	textFields := lo.Filter(typeutil.GetAllFieldSchemas(st.req.GetSchema()), func(field *schemapb.FieldSchema, _ int) bool {
 		return schemautil.BuildTextStats(field)
 	})
-	missingFields, err := util.MissingStructTextIndexFields(ctx, st.req.GetSchema(), util.TextIndexSource{
+	structSources, err := util.StructTextIndexSources(ctx, st.req.GetSchema(), util.TextIndexSource{
 		StorageVersion: st.req.GetStorageVersion(), Manifest: st.manifestPath, InsertLogs: insertBinlogs,
 		StorageConfig: storageConfig, CollectionID: collectionID, PartitionID: partitionID, SegmentID: segmentID,
 		PluginContext: st.pluginContext,
@@ -579,17 +579,11 @@ func (st *statsTask) createTextIndex(ctx context.Context,
 		textIndexLogs = make(map[int64]*datapb.TextIndexStats)
 	)
 	baseManifest := st.req.GetManifestPath()
-	for fieldID := range missingFields {
-		textIndexLogs[fieldID] = &datapb.TextIndexStats{
-			FieldID: fieldID, Version: version, BuildID: taskID, AllRowsNull: true,
-			CurrentScalarIndexVersion: common.ClampScalarIndexVersion(st.req.GetCurrentScalarIndexVersion()),
-		}
-	}
 
 	eg, egCtx := errgroup.WithContext(ctx)
 
 	var analyzerExtraInfo string
-	if len(missingFields) < len(textFields) && len(st.req.GetFileResources()) > 0 && fileresource.GlobalFileManager.Mode() == fileresource.RefMode {
+	if len(st.req.GetFileResources()) > 0 && fileresource.GlobalFileManager.Mode() == fileresource.RefMode {
 		err := fileresource.GlobalFileManager.Download(ctx, st.cm, st.req.GetFileResources()...)
 		if err != nil {
 			return err
@@ -603,15 +597,16 @@ func (st *statsTask) createTextIndex(ctx context.Context,
 
 	for _, field := range textFields {
 		field := field
-		if _, missing := missingFields[field.GetFieldID()]; missing {
-			continue
-		}
 		log.Info(ctx, "field enable match, ready to create text index", mlog.Int64("field id", field.GetFieldID()))
 
 		eg.Go(func() error {
-			files, err := getInsertFiles(field.GetFieldID(), field.GetNullable())
-			if err != nil {
-				return err
+			var files []string
+			if structSources[field.GetFieldID()] == nil {
+				var err error
+				files, err = getInsertFiles(field.GetFieldID(), field.GetNullable())
+				if err != nil {
+					return err
+				}
 			}
 
 			req := proto.Clone(st.req).(*workerpb.CreateStatsRequest)
@@ -622,6 +617,7 @@ func (st *statsTask) createTextIndex(ctx context.Context,
 				return err
 			}
 			buildIndexParams := buildIndexParams(req, files, field, newStorageConfig, nil, statsBasePath, st.pluginContext)
+			buildIndexParams.StructTextSource = structSources[field.GetFieldID()]
 			buildIndexParams.IndexParams = []*commonpb.KeyValuePair{
 				{Key: "index_type", Value: "INVERTED"},
 				{Key: "is_text_match", Value: "true"},

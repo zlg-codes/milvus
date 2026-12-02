@@ -46,11 +46,6 @@ class LocalDirectory;
 
 namespace milvus::index {
 
-// A missing struct child has one UNKNOWN value per existing struct element.
-// This version owns only its element count and never opens a Tantivy index.
-IndexPtr
-CreateAllNullStructTextIndex(int64_t element_count);
-
 /** @brief Owns a Tantivy snapshot, validity and its backing directory. */
 struct TextIndexStorage {
     TextIndexStorage(

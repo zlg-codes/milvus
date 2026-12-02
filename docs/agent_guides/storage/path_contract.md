@@ -42,14 +42,6 @@ Explore is a separate layout: local temporary manifests live under
   TEXT stats results contain complete keys; JSON stats results contain names
   relative to their field's stats directory. Resolve those names once at the
   consuming boundary.
-  A TEXT stats entry with `all_rows_null=true` is a completed, file-free result
-  for a StructArray child absent from the authoritative physical field inventory.
-  It is persisted in the segment, manifest metadata and snapshots; I/O failures
-  and partially covered columns must never produce this signal. Materializing
-  that column retires the catalog completion and overwrites its manifest entry
-  with `invalidated=true`; readers omit that entry until a persistent text build
-  replaces it. This prevents manifest-only reads and snapshot restore from
-  reviving an obsolete all-null completion.
 - Cleanup uses the same layout as the producer. Preserve remote keys exactly:
   `.`, `..`, and repeated separators are literal object-key components.
 - Vortex local mmap files under `<mmap root>/vortex/` are ephemeral caches. The

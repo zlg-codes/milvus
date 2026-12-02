@@ -93,10 +93,6 @@ func TestTextIndexStatEntries(t *testing.T) {
 	assert.Equal(t, "1000", e.Metadata["log_size"])
 	assert.Equal(t, "2000", e.Metadata["memory_size"])
 	assert.Equal(t, "3", e.Metadata["current_scalar_index_version"])
-	assert.Equal(t, "false", e.Metadata["all_rows_null"])
-	allNull := TextIndexStatEntries(map[int64]*datapb.TextIndexStats{11: {FieldID: 11, AllRowsNull: true}}, 3)
-	assert.Empty(t, allNull[0].Files)
-	assert.Equal(t, "true", allNull[0].Metadata["all_rows_null"])
 }
 
 func TestJSONKeyStatEntries(t *testing.T) {

@@ -88,9 +88,7 @@ func UpdateTransactionStat(
 		}
 	}()
 
-	// Loon requires a non-nil array pointer even when the file count is zero.
-	var empty *C.char
-	cFilesPtr := &empty
+	var cFilesPtr **C.char
 	if len(cFiles) > 0 {
 		cFilesPtr = &cFiles[0]
 	}

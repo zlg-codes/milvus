@@ -22,7 +22,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -1370,8 +1369,6 @@ func (s *statsTaskSuite) TestSetJobInfoTextStatsResultManifestHandling() {
 		name           string
 		preStats       map[int64]*datapb.TextIndexStats
 		logs           map[int64]*datapb.TextIndexStats
-		baseManifest   string
-		expectError    error
 		expectCommit   bool
 		expectManifest string
 		expectStats    bool
@@ -1382,20 +1379,6 @@ func (s *statsTaskSuite) TestSetJobInfoTextStatsResultManifestHandling() {
 			expectCommit:   true,
 			expectManifest: committedManifest,
 			expectStats:    true,
-		},
-		{
-			name: "all_null_commit",
-			logs: map[int64]*datapb.TextIndexStats{500: {
-				FieldID: 500, Version: 1, BuildID: s.taskID, CurrentScalarIndexVersion: 7, AllRowsNull: true,
-			}},
-			baseManifest: currentManifest, expectCommit: true, expectManifest: committedManifest, expectStats: true,
-		},
-		{
-			name: "all_null_proof_from_stale_manifest_is_discarded",
-			logs: map[int64]*datapb.TextIndexStats{500: {
-				FieldID: 500, Version: 1, BuildID: s.taskID, CurrentScalarIndexVersion: 7, AllRowsNull: true,
-			}},
-			baseManifest: packed.MarshalManifestPath(basePath, 1), expectError: errStatsResultStale, expectManifest: currentManifest,
 		},
 		{
 			// Result already persisted (same BuildID): the idempotent-replay guard
@@ -1433,8 +1416,7 @@ func (s *statsTaskSuite) TestSetJobInfoTextStatsResultManifestHandling() {
 					s.Equal(currentManifest, baseManifest)
 					s.Require().Len(updates.Stats, 1)
 					s.Equal("text_index.500", updates.Stats[0].Key)
-					s.Equal(testCase.logs[500].GetFiles(), updates.Stats[0].Files)
-					s.Equal(strconv.FormatBool(testCase.logs[500].GetAllRowsNull()), updates.Stats[0].Metadata["all_rows_null"])
+					s.Equal(files, updates.Stats[0].Files)
 					// Scalar index version pinned to the value the worker built with.
 					s.Equal("7", updates.Stats[0].Metadata["current_scalar_index_version"])
 					return meta.MockManifestUpdateResult(committedManifest, updates), nil
@@ -1457,13 +1439,8 @@ func (s *statsTaskSuite) TestSetJobInfoTextStatsResultManifestHandling() {
 				SegmentID:     s.segID,
 				Channel:       "ch1",
 				TextStatsLogs: testCase.logs,
-				BaseManifest:  testCase.baseManifest,
 			})
-			if testCase.expectError != nil {
-				s.ErrorIs(err, testCase.expectError)
-			} else {
-				s.NoError(err)
-			}
+			s.NoError(err)
 			s.Equal(testCase.expectCommit, commitCalled)
 
 			segment := s.mt.GetHealthySegment(context.Background(), s.segID)

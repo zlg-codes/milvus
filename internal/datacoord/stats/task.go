@@ -819,16 +819,6 @@ func (st *StatsTask) commitTextIndexStats(ctx context.Context, result *workerpb.
 			mlog.FieldTaskID(st.GetTaskID()), mlog.FieldSegmentID(st.GetSegmentID()))
 		return nil
 	}
-	var inspectedManifest string
-	for _, stats := range textStats {
-		if stats.GetAllRowsNull() {
-			if result.GetBaseManifest() == "" {
-				return merr.WrapErrDataIntegrityMsg("all-null text stats result has no inspected source manifest")
-			}
-			inspectedManifest = result.GetBaseManifest()
-			break
-		}
-	}
 	// No ExpectedManifest CAS: the per-segment commit lock serializes framework
 	// writers, so the transaction is generated from whatever pointer is current
 	// under that lock, and CommitSegmentManifest itself fails publication as stale
@@ -836,9 +826,8 @@ func (st *StatsTask) commitTextIndexStats(ctx context.Context, result *workerpb.
 	// pointer read a moment ago would only spuriously discard a result a concurrent
 	// sibling sub-job (e.g. the JSON-key commit) merely committed past.
 	return classifyStatsManifestCommitError(st.Meta.CommitSegmentManifest(ctx, meta.SegmentManifestCommit{
-		SegmentID:         st.GetSegmentID(),
-		StorageConfig:     meta.CreateStorageConfig(),
-		InspectedManifest: inspectedManifest,
+		SegmentID:     st.GetSegmentID(),
+		StorageConfig: meta.CreateStorageConfig(),
 		Mutation: meta.ManifestMutation{
 			Type: meta.ManifestMutationCommitUpdates,
 			Updates: &packed.ManifestUpdates{

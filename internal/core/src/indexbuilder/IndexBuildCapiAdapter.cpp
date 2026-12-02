@@ -309,6 +309,17 @@ MakeFileManagerContext(
     auto fs = storage::InitArrowFileSystem(storage_config);
     storage::FileManagerContext context(
         field_meta, index_meta, chunk_manager, std::move(fs));
+    if (info.has_struct_text_source()) {
+        const auto& source = info.struct_text_source();
+        storage::StructTextIndexSource native_source;
+        if (source.has_sibling_field_schema()) {
+            native_source.sibling_field_schema = source.sibling_field_schema();
+        }
+        native_source.sibling_insert_files.assign(
+            source.sibling_insert_files().begin(),
+            source.sibling_insert_files().end());
+        context.struct_text_source = std::move(native_source);
+    }
     if (!info.stats_base_path().empty()) {
         context.set_stats_base_path(info.stats_base_path());
     }

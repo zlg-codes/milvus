@@ -105,7 +105,7 @@ func createTextIndex(ctx context.Context,
 	textFields := lo.Filter(typeutil.GetAllFieldSchemas(plan.GetSchema()), func(field *schemapb.FieldSchema, _ int) bool {
 		return schemautil.BuildTextStats(field)
 	})
-	missingFields, err := util.MissingStructTextIndexFields(ctx, plan.GetSchema(), util.TextIndexSource{
+	structSources, err := util.StructTextIndexSources(ctx, plan.GetSchema(), util.TextIndexSource{
 		StorageVersion: storageVersion, Manifest: segment.GetManifest(), InsertLogs: segment.GetInsertLogs(),
 		StorageConfig: compactionParams.StorageConfig, CollectionID: collectionID, PartitionID: partitionID, SegmentID: segmentID,
 		PluginContext: pluginContext,
@@ -118,17 +118,11 @@ func createTextIndex(ctx context.Context,
 		mu            sync.Mutex
 		textIndexLogs = make(map[int64]*datapb.TextIndexStats)
 	)
-	for fieldID := range missingFields {
-		textIndexLogs[fieldID] = &datapb.TextIndexStats{
-			FieldID: fieldID, BuildID: taskID, AllRowsNull: true,
-			CurrentScalarIndexVersion: common.ClampScalarIndexVersion(plan.GetCurrentScalarIndexVersion()),
-		}
-	}
 
 	eg, egCtx := errgroup.WithContext(ctx)
 
 	var analyzerExtraInfo string
-	if len(missingFields) < len(textFields) && len(plan.GetFileResources()) > 0 && fileresource.GlobalFileManager.Mode() == fileresource.RefMode {
+	if len(plan.GetFileResources()) > 0 && fileresource.GlobalFileManager.Mode() == fileresource.RefMode {
 		err := fileresource.GlobalFileManager.Download(ctx, cm, plan.GetFileResources()...)
 		if err != nil {
 			return nil, err
@@ -142,15 +136,16 @@ func createTextIndex(ctx context.Context,
 
 	for _, field := range textFields {
 		field := field
-		if _, missing := missingFields[field.GetFieldID()]; missing {
-			continue
-		}
 		log.Info(ctx, "field enable match, ready to create text index", mlog.Int64("field id", field.GetFieldID()))
 
 		eg.Go(func() error {
-			files, err := getInsertFiles(field.GetFieldID())
-			if err != nil {
-				return err
+			var files []string
+			if structSources[field.GetFieldID()] == nil {
+				var err error
+				files, err = getInsertFiles(field.GetFieldID())
+				if err != nil {
+					return err
+				}
 			}
 
 			statsBasePath := metautil.BuildTextIndexPrefix(compactionParams.StorageConfig.GetRootPath(),
@@ -178,6 +173,7 @@ func createTextIndex(ctx context.Context,
 				Manifest:                  segment.GetManifest(),
 				StatsBasePath:             statsBasePath,
 				StoragePluginContext:      pluginContext,
+				StructTextSource:          structSources[field.GetFieldID()],
 				IndexParams: []*commonpb.KeyValuePair{
 					{Key: "index_type", Value: "INVERTED"},
 					{Key: "is_text_match", Value: "true"},

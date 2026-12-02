@@ -292,7 +292,6 @@ func TestConvertToSegcoreSegmentLoadInfo(t *testing.T) {
 			StorageVersion:  7001,
 			IsSorted:        true,
 			TextStatsLogs: map[int64]*datapb.TextIndexStats{
-				401: {FieldID: 401, AllRowsNull: true},
 				400: {
 					FieldID:    400,
 					Version:    1,
@@ -390,8 +389,7 @@ func TestConvertToSegcoreSegmentLoadInfo(t *testing.T) {
 		assert.Equal(t, src.IndexInfos[0].CurrentIndexVersion, result.IndexInfos[0].CurrentIndexVersion)
 
 		// Validate TextStatsLogs conversion
-		assert.Len(t, result.TextStatsLogs, 1)
-		assert.NotContains(t, result.TextStatsLogs, int64(401))
+		assert.Equal(t, len(src.TextStatsLogs), len(result.TextStatsLogs))
 		textStats := result.TextStatsLogs[400]
 		assert.NotNil(t, textStats)
 		assert.Equal(t, src.TextStatsLogs[400].FieldID, textStats.FieldID)

@@ -318,9 +318,6 @@ func EstimateSegmentFinalResource(ctx context.Context, schema *schemapb.Collecti
 	}
 	validityBitmapBytes := estimateTantivyValidityBitmapBytes(loadInfo.GetNumOfRows())
 	for _, stats := range loadInfo.GetTextStatsLogs() {
-		if stats.GetAllRowsNull() {
-			continue
-		}
 		indexFileBytes := uint64(math.Ceil(float64(stats.GetMemorySize()) * options.TextIndexExpansionFactor))
 		evictable.MemoryBytes += validityBitmapBytes
 		if options.MmapScalarField {
@@ -607,7 +604,7 @@ func EstimateSegmentLoadingResource(ctx context.Context, schema *schemapb.Collec
 	// TextIndexExpansionFactor applies only to the index file bytes.
 	validityBitmapBytes := estimateTantivyValidityBitmapBytes(loadInfo.GetNumOfRows())
 	for _, textStats := range loadInfo.GetTextStatsLogs() {
-		if textStats.GetAllRowsNull() || options.TieredEvictionEnabled {
+		if options.TieredEvictionEnabled {
 			continue
 		}
 

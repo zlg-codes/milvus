@@ -1793,66 +1793,6 @@ TEST_F(SegmentLoadInfoTest, GetLoadDiffTextIndexesToCreate) {
     EXPECT_TRUE(diff.text_indexes_to_load.empty());
 }
 
-TEST_F(SegmentLoadInfoTest, MaterializedStructTextReplacesDefaultIndex) {
-    auto schema = std::make_shared<Schema>();
-    auto pk = schema->AddDebugField("id", DataType::INT64);
-    schema->set_primary_field_id(pk);
-    const FieldId body(220);
-    proto::schema::FieldSchema field;
-    field.set_fieldid(body.get());
-    field.set_name("reviews[body]");
-    field.set_data_type(proto::schema::DataType::Array);
-    field.set_element_type(proto::schema::DataType::VarChar);
-    field.set_nullable(true);
-    field.set_element_nullable(true);
-    for (const auto* key : {"enable_analyzer",
-                            "enable_match",
-                            "__struct_sub_field_text_match__"}) {
-        auto* param = field.add_type_params();
-        param->set_key(key);
-        param->set_value("true");
-    }
-    schema->AddField(FieldMeta::ParseFrom(field));
-    proto::segcore::SegmentLoadInfo original;
-    original.set_segmentid(100);
-    original.set_num_of_rows(5);
-    auto* pk_binlog = original.add_binlog_paths();
-    pk_binlog->set_fieldid(pk.get());
-    auto* pk_log = pk_binlog->add_binlogs();
-    pk_log->set_entries_num(5);
-    pk_log->set_log_path("/struct_text/pk");
-    SegmentLoadInfo current(original, schema);
-    current.SetFieldFilledWithDefault(body);
-    current.SetTextIndexCreated(body);
-    SegmentLoadInfo unchanged(original, schema);
-    const auto unchanged_diff =
-        current.ComputeDiff(unchanged, LoadFieldsFor(schema));
-    EXPECT_EQ(unchanged_diff.text_indexes_to_create.count(body), 0);
-
-    auto physical = original;
-    auto* body_binlog = physical.add_binlog_paths();
-    body_binlog->set_fieldid(body.get());
-    auto* log = body_binlog->add_binlogs();
-    log->set_entries_num(5);
-    log->set_log_path("/struct_text/body");
-    SegmentLoadInfo materialized(physical, schema);
-    const auto build_diff =
-        current.ComputeDiff(materialized, LoadFieldsFor(schema));
-    EXPECT_EQ(build_diff.text_indexes_to_create.count(body), 1);
-    EXPECT_TRUE(build_diff.text_indexes_to_load.empty());
-
-    auto& stats = (*physical.mutable_textstatslogs())[body.get()];
-    stats.set_fieldid(body.get());
-    stats.set_version(1);
-    stats.set_buildid(5001);
-    stats.set_current_scalar_index_version(3);
-    stats.add_files("/struct_text/index");
-    SegmentLoadInfo indexed(physical, schema);
-    const auto load_diff = current.ComputeDiff(indexed, LoadFieldsFor(schema));
-    EXPECT_EQ(load_diff.text_indexes_to_load.count(body), 1);
-    EXPECT_EQ(load_diff.text_indexes_to_create.count(body), 0);
-}
-
 TEST_F(SegmentLoadInfoTest, GetLoadDiffTextIndexesPreBuiltSkipsCreate) {
     // When a pre-built text index exists, the field should NOT be
     // in text_indexes_to_create

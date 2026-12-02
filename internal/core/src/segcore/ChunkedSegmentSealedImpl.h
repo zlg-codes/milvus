@@ -2195,15 +2195,13 @@ class ChunkedSegmentSealedImpl : public SegmentSealed {
                               const SealedFieldLayoutPtr& schema_snapshot,
                               milvus::OpContext* op_ctx = nullptr,
                               bool publish_marker = true,
-                              RuntimeResourceState* runtime = nullptr,
-                              bool all_rows_null = false);
+                              RuntimeResourceState* runtime = nullptr);
 
     void
     CreateTextIndexWithSchema(FieldId field_id,
                               const SealedFieldLayoutPtr& schema_snapshot,
                               milvus::OpContext* op_ctx,
-                              StagedStateCommitter& committer,
-                              bool all_rows_null = false);
+                              StagedStateCommitter& committer);
 
     class ScopedTextIndexBuildGuard {
      public:

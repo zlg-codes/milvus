@@ -100,12 +100,6 @@ func ManifestSchema() (avro.Schema, error) {
 					{"name": "validity_bits", "type": "Unsigned64BE"}
 				]}}}
 			]}]},`, 1)
-		schema = strings.Replace(schema,
-			`"name": "AvroTextIndexStats",
-										"fields": [`,
-			`"name": "AvroTextIndexStats",
-										"fields": [
-											{"name": "all_rows_null", "type": "boolean", "default": false},`, 1)
 		manifestSchema, manifestSchemaErr = avro.Parse(schema)
 	})
 	return manifestSchema, manifestSchemaErr
@@ -330,7 +324,6 @@ type AvroTextIndexStats struct {
 	MemorySize                int64    `avro:"memory_size"`
 	BuildID                   int64    `avro:"build_id"`
 	CurrentScalarIndexVersion int32    `avro:"current_scalar_index_version"`
-	AllRowsNull               bool     `avro:"all_rows_null"`
 }
 
 // AvroJSONKeyStats represents datapb.JsonKeyStats in Avro-compatible format.
@@ -698,7 +691,6 @@ func TextIndexStatsToAvro(stats *datapb.TextIndexStats) *AvroTextIndexStats {
 		MemorySize:                stats.GetMemorySize(),
 		BuildID:                   stats.GetBuildID(),
 		CurrentScalarIndexVersion: stats.GetCurrentScalarIndexVersion(),
-		AllRowsNull:               stats.GetAllRowsNull(),
 	}
 }
 
@@ -715,7 +707,6 @@ func AvroToTextIndexStats(avroStats *AvroTextIndexStats) *datapb.TextIndexStats 
 		MemorySize:                avroStats.MemorySize,
 		BuildID:                   avroStats.BuildID,
 		CurrentScalarIndexVersion: avroStats.CurrentScalarIndexVersion,
-		AllRowsNull:               avroStats.AllRowsNull,
 	}
 }
 
