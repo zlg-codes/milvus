@@ -1736,7 +1736,7 @@ GetFieldDatasFromStorageV2(
 
         // create a schema with only the field id
         auto field_schema = reader->schema()->field(col_offset)->Copy();
-        if (data_type == DataType::ARRAY &&
+        if (!array_type.has_value() && data_type == DataType::ARRAY &&
             field_schema->type()->id() == arrow::Type::LIST) {
             const auto outer =
                 std::static_pointer_cast<arrow::ListType>(field_schema->type());

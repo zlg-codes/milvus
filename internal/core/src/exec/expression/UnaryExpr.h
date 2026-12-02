@@ -1092,6 +1092,11 @@ class PhyUnaryRangeFilterExpr : public SegmentExpr {
         return true;
     }
 
+    int64_t
+    GrowingTextCoveredRowEnd() const override {
+        return growing_text_covered_row_end_;
+    }
+
     std::shared_ptr<const milvus::expr::UnaryRangeFilterExpr>
     GetLogicalExpr() {
         return expr_;
@@ -1257,6 +1262,7 @@ class PhyUnaryRangeFilterExpr : public SegmentExpr {
     // across batches (the pattern is an expression constant).
     bool like_cache_inited_{false};
     std::unique_ptr<LikePatternMatcher> cached_like_matcher_;
+    int64_t growing_text_covered_row_end_{std::numeric_limits<int64_t>::max()};
 
     void
     EnsureLikeMatcherCache() {

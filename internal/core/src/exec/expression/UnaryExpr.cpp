@@ -2395,6 +2395,20 @@ PhyUnaryRangeFilterExpr::ExecTextMatch(const OffsetVector* offsets) {
                     res.append(tail);
                     valid_res.append(tail);
                 }
+                if (segment_->type() == SegmentType::Growing) {
+                    if (covered < static_cast<size_t>(visible_count)) {
+                        growing_text_covered_row_end_ =
+                            elements ? static_cast<int64_t>(
+                                           mapping
+                                               ->ElementIDToRowID(
+                                                   static_cast<int32_t>(
+                                                       covered))
+                                               .first)
+                                     : static_cast<int64_t>(covered);
+                    } else {
+                        growing_text_covered_row_end_ = active_count_;
+                    }
+                }
                 return {std::move(res), std::move(valid_res)};
             },
             enable_sub_expr_cache_write_);
