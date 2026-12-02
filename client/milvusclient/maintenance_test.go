@@ -312,6 +312,92 @@ func (s *MaintenanceSuite) TestFlush() {
 	})
 }
 
+func (s *MaintenanceSuite) TestFlushAll() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	s.Run("success + await", func() {
+		done := atomic.NewBool(false)
+		s.mock.EXPECT().FlushAll(mock.Anything, mock.Anything).Return(&milvuspb.FlushAllResponse{
+			Status:     merr.Success(),
+			FlushAllTs: 12345,
+		}, nil).Once()
+		s.mock.EXPECT().GetFlushAllState(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, r *milvuspb.GetFlushAllStateRequest) (*milvuspb.GetFlushAllStateResponse, error) {
+			s.EqualValues(12345, r.GetFlushAllTs())
+			return &milvuspb.GetFlushAllStateResponse{
+				Status:  merr.Success(),
+				Flushed: done.Load(),
+			}, nil
+		})
+		defer s.mock.EXPECT().GetFlushAllState(mock.Anything, mock.Anything).Unset()
+
+		task, err := s.client.FlushAll(ctx, NewFlushAllOption())
+		s.NoError(err)
+		s.EqualValues(12345, task.GetFlushAllTs())
+
+		ch := make(chan struct{})
+		go func() {
+			defer close(ch)
+			err := task.Await(ctx)
+			s.NoError(err)
+		}()
+
+		select {
+		case <-ch:
+			s.FailNow("task done before flush-all state set to flushed")
+		case <-time.After(500 * time.Millisecond):
+		}
+
+		done.Store(true)
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			s.FailNow("task not done after flush-all state set to flushed")
+		}
+	})
+
+	s.Run("failure", func() {
+		s.mock.EXPECT().FlushAll(mock.Anything, mock.Anything).Return(nil, merr.WrapErrServiceInternal("mocked")).Once()
+
+		_, err := s.client.FlushAll(ctx, NewFlushAllOption())
+		s.Error(err)
+	})
+}
+
+func (s *MaintenanceSuite) TestGetFlushAllState() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	s.Run("flushed", func() {
+		s.mock.EXPECT().GetFlushAllState(mock.Anything, mock.Anything).Return(&milvuspb.GetFlushAllStateResponse{
+			Status:  merr.Success(),
+			Flushed: true,
+		}, nil).Once()
+
+		flushed, err := s.client.GetFlushAllState(ctx, NewGetFlushAllStateOption(12345))
+		s.NoError(err)
+		s.True(flushed)
+	})
+
+	s.Run("not flushed", func() {
+		s.mock.EXPECT().GetFlushAllState(mock.Anything, mock.Anything).Return(&milvuspb.GetFlushAllStateResponse{
+			Status:  merr.Success(),
+			Flushed: false,
+		}, nil).Once()
+
+		flushed, err := s.client.GetFlushAllState(ctx, NewGetFlushAllStateOption(12345))
+		s.NoError(err)
+		s.False(flushed)
+	})
+
+	s.Run("failure", func() {
+		s.mock.EXPECT().GetFlushAllState(mock.Anything, mock.Anything).Return(nil, merr.WrapErrServiceInternal("mocked")).Once()
+
+		_, err := s.client.GetFlushAllState(ctx, NewGetFlushAllStateOption(12345))
+		s.Error(err)
+	})
+}
+
 func (s *MaintenanceSuite) TestRefreshLoad() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

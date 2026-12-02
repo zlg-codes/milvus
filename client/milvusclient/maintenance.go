@@ -244,6 +244,103 @@ func (t *FlushTask) GetFlushStats() (segIDs []int64, flushSegIDs []int64, flushT
 	return t.segmentIDs, t.flusheSegIDs, t.flushTs, t.channelCheckpoints
 }
 
+// FlushAllTask tracks a flush-all operation issued by Client.FlushAll. Await
+// blocks until the server reports all data flushed (polling GetFlushAllState).
+type FlushAllTask struct {
+	client     *Client
+	flushAllTs uint64
+	interval   time.Duration
+}
+
+// Await blocks until the flush-all state reports flushed, polling
+// GetFlushAllState every CheckInterval (default 5s), or until ctx is done.
+func (t *FlushAllTask) Await(ctx context.Context) error {
+	timer := time.NewTimer(t.interval)
+	defer timer.Stop()
+	for {
+		select {
+		case <-timer.C:
+			flushed := false
+			err := t.client.callService(func(milvusService milvuspb.MilvusServiceClient) error {
+				resp, err := milvusService.GetFlushAllState(ctx, &milvuspb.GetFlushAllStateRequest{
+					FlushAllTs: t.flushAllTs,
+				})
+				err = merr.CheckRPCCall(resp, err)
+				if err != nil {
+					return err
+				}
+				flushed = resp.GetFlushed()
+
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if flushed {
+				return nil
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(t.interval)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// GetFlushAllTs returns the flush-all timestamp issued by the server.
+func (t *FlushAllTask) GetFlushAllTs() uint64 {
+	return t.flushAllTs
+}
+
+// FlushAll flushes all data in the current database. It returns a FlushAllTask
+// that can be awaited until the flush completes; the database is carried by the
+// client's dbname metadata header. Matching pymilvus / Java / C++, which wrap
+// their flush-all RPC with the retry decorator, FlushAll goes through the
+// standard retry policy.
+func (c *Client) FlushAll(ctx context.Context, option FlushAllOption, callOptions ...grpc.CallOption) (*FlushAllTask, error) {
+	req := option.Request()
+
+	var task *FlushAllTask
+	err := c.callService(func(milvusService milvuspb.MilvusServiceClient) error {
+		resp, err := milvusService.FlushAll(ctx, req, callOptions...)
+		err = merr.CheckRPCCall(resp, err)
+		if err != nil {
+			return err
+		}
+		task = &FlushAllTask{
+			client:     c,
+			flushAllTs: resp.GetFlushAllTs(),
+			interval:   option.CheckInterval(),
+		}
+		return nil
+	})
+	return task, err
+}
+
+// GetFlushAllState reports whether all data in the database has been flushed
+// for the given flush-all timestamp. It returns true once the flush-all issued
+// by Client.FlushAll has completed.
+func (c *Client) GetFlushAllState(ctx context.Context, option GetFlushAllStateOption, callOptions ...grpc.CallOption) (bool, error) {
+	req := option.Request()
+
+	var flushed bool
+	err := c.callService(func(milvusService milvuspb.MilvusServiceClient) error {
+		resp, err := milvusService.GetFlushAllState(ctx, req, callOptions...)
+		err = merr.CheckRPCCall(resp, err)
+		if err != nil {
+			return err
+		}
+		flushed = resp.GetFlushed()
+		return nil
+	})
+	return flushed, err
+}
+
 // flushRetryBackoff is the retry backoff for Flush, mirroring pymilvus which
 // decorates its flush RPC with @retry_on_rpc_failure(initial_back_off=1): the
 // first retry waits 1s and subsequent retries wait 3s (the 1s * 3 multiplier

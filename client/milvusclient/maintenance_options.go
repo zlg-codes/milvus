@@ -339,3 +339,49 @@ func NewGetCompactionStateOption(compactionID int64) *getCompactionStateOption {
 		compactionID: compactionID,
 	}
 }
+
+// FlushAllOption is the option for Client.FlushAll.
+type FlushAllOption interface {
+	Request() *milvuspb.FlushAllRequest
+	CheckInterval() time.Duration
+}
+
+type flushAllOption struct {
+	interval time.Duration
+}
+
+func (opt *flushAllOption) Request() *milvuspb.FlushAllRequest {
+	return &milvuspb.FlushAllRequest{}
+}
+
+func (opt *flushAllOption) CheckInterval() time.Duration {
+	return opt.interval
+}
+
+// NewFlushAllOption returns a FlushAllOption that flushes all data in the
+// current database. The returned FlushAllTask polls the flush-all state every
+// CheckInterval (default 5s, matching pymilvus) until all data is flushed.
+func NewFlushAllOption() *flushAllOption {
+	return &flushAllOption{interval: 5 * time.Second}
+}
+
+// GetFlushAllStateOption is the option for Client.GetFlushAllState.
+type GetFlushAllStateOption interface {
+	Request() *milvuspb.GetFlushAllStateRequest
+}
+
+type getFlushAllStateOption struct {
+	flushAllTs uint64
+}
+
+func (opt *getFlushAllStateOption) Request() *milvuspb.GetFlushAllStateRequest {
+	return &milvuspb.GetFlushAllStateRequest{
+		FlushAllTs: opt.flushAllTs,
+	}
+}
+
+// NewGetFlushAllStateOption returns a GetFlushAllStateOption for the flush-all
+// timestamp returned by Client.FlushAll.
+func NewGetFlushAllStateOption(flushAllTs uint64) *getFlushAllStateOption {
+	return &getFlushAllStateOption{flushAllTs: flushAllTs}
+}
