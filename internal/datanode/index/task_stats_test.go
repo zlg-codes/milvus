@@ -19,6 +19,7 @@ package index
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -36,9 +37,11 @@ import (
 	"github.com/milvus-io/milvus/internal/mocks"
 	"github.com/milvus-io/milvus/internal/mocks/flushcommon/mock_util"
 	"github.com/milvus-io/milvus/internal/storage"
+	"github.com/milvus-io/milvus/internal/storagev2/packed"
 	"github.com/milvus-io/milvus/internal/util/indexcgowrapper"
 	"github.com/milvus-io/milvus/pkg/v3/common"
 	"github.com/milvus-io/milvus/pkg/v3/mlog"
+	"github.com/milvus-io/milvus/pkg/v3/proto/cgopb"
 	"github.com/milvus-io/milvus/pkg/v3/proto/datapb"
 	"github.com/milvus-io/milvus/pkg/v3/proto/indexcgopb"
 	"github.com/milvus-io/milvus/pkg/v3/proto/indexpb"
@@ -612,4 +615,73 @@ func TestStatsExecute_EmptyInsertLogsProceedsWhenManifestSet(t *testing.T) {
 	err := st.Execute(ctx)
 	require.NoError(t, err)
 	require.True(t, called, "text index build must proceed for a manifest-backed V3 segment with empty InsertLogs")
+}
+
+func TestStructTextStatsPhysicalFieldPresence(t *testing.T) {
+	paramtable.Init()
+	for _, present := range []bool{false, true} {
+		for _, sub := range []indexpb.StatsSubJob{indexpb.StatsSubJob_TextIndexJob, indexpb.StatsSubJob_Sort} {
+			t.Run(fmt.Sprintf("present=%t/sub=%s", present, sub), func(t *testing.T) {
+				ctx := context.Background()
+				cfg := &indexpb.StorageConfig{RootPath: t.TempDir(), StorageType: "local"}
+				base := cfg.GetRootPath() + "/insert_log/1/2/3"
+				columns := []string{"202"}
+				if present {
+					columns = append(columns, "201")
+				}
+				manifest, err := packed.CreateManifestForSegment(base, columns, "parquet", []packed.Fragment{{FilePath: base + "/input.parquet", RowCount: 2, EndRow: 2}}, cfg)
+				require.NoError(t, err)
+				schema := &schemapb.CollectionSchema{StructArrayFields: []*schemapb.StructArrayFieldSchema{{
+					FieldID: 200, Name: "s", Fields: []*schemapb.FieldSchema{{
+						FieldID: 201, Name: "s[text]", DataType: schemapb.DataType_Array, ElementType: schemapb.DataType_VarChar, ElementNullable: true,
+						TypeParams: []*commonpb.KeyValuePair{
+							{Key: common.EnableMatchKey, Value: "true"},
+							{Key: common.EnableAnalyzerKey, Value: "true"},
+							{Key: common.StructSubFieldTextMatchKey, Value: "true"},
+							{Key: common.StructSubFieldAddedKey, Value: "true"},
+						},
+					}},
+				}}}
+				mgr := NewTaskManager(ctx)
+				info := &StatsTaskInfo{}
+				mgr.LoadOrStoreStatsTask("c1", 10, info)
+				req := &workerpb.CreateStatsRequest{
+					ClusterID: "c1", TaskID: 10, CollectionID: 1, PartitionID: 2, SegmentID: 3, TargetSegmentID: 3,
+					TaskVersion: 1, NumRows: 2, StorageVersion: storage.StorageV3, SubJobType: sub,
+					ManifestPath: manifest, StorageConfig: cfg, Schema: schema,
+				}
+				st := NewStatsTask(ctx, nil, req, mgr, info, nil, nil, taskcommon.Resource{})
+				st.manifestPath = manifest
+				build := mockey.Mock(indexcgowrapper.CreateIndex).To(func(_ context.Context, params *indexcgopb.BuildIndexInfo) (indexcgowrapper.CodecIndex, error) {
+					require.Equal(t, int64(201), params.GetFieldSchema().GetFieldID())
+					return structPhysicalTextIndex{}, nil
+				}).Build()
+				defer build.UnPatch()
+				require.NoError(t, st.createTextIndex(ctx, cfg, 1, 2, 3, 1, 10, nil))
+				stats := mgr.GetStatsTaskInfo("c1", 10).TextStatsLogs[201]
+				require.NotNil(t, stats, "both the physical build and proven absence are durable completions")
+				require.Equal(t, !present, stats.GetAllRowsNull())
+				if present {
+					require.EqualValues(t, 1, build.Times())
+					require.NotEmpty(t, stats.GetFiles(), "an ALTER-added physical field still builds persistently")
+				} else {
+					require.Zero(t, build.Times())
+					require.Empty(t, stats.GetFiles())
+				}
+				if sub == indexpb.StatsSubJob_Sort {
+					persisted, _, err := packed.NewStatsResolver(st.manifestPath, cfg).TextAndJSONIndexStats()
+					require.NoError(t, err)
+					require.Equal(t, !present, persisted[201].GetAllRowsNull())
+				}
+			})
+		}
+	}
+}
+
+type structPhysicalTextIndex struct{ statsFakeTextIndex }
+
+func (structPhysicalTextIndex) UpLoad() (*cgopb.IndexStats, error) {
+	return &cgopb.IndexStats{SerializedIndexInfos: []*cgopb.SerializedIndexFileInfo{
+		{FileName: "milvus_packed_inverted_index.v3", FileSize: 10},
+	}}, nil
 }

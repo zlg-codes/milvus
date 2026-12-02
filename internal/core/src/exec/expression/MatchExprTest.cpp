@@ -4928,6 +4928,11 @@ TEST_P(MatchExprArrayText, QuantifiesTextDocumentsOnGrowingAndSealed) {
         param->set_key(key);
         param->set_value("true");
     }
+    if (!plain_array) {
+        auto* marker = field.add_type_params();
+        marker->set_key("__struct_sub_field_text_match__");
+        marker->set_value("true");
+    }
     schema->AddField(FieldMeta::ParseFrom(field));
     const std::vector<std::vector<std::string>> texts = {
         {"new", "york"}, {"new york", "new york"}, {}, {"new york", "x"}, {}};
@@ -5190,3 +5195,264 @@ INSTANTIATE_TEST_SUITE_P(StorageFormats,
                          MatchExprArrayText,
                          ::testing::Combine(::testing::Bool(),
                                             ::testing::Bool()));
+
+class MatchExprMissingStructText : public ::testing::TestWithParam<bool> {};
+
+TEST_P(MatchExprMissingStructText,
+       MissingChildUsesShapeWithoutMaterializingNulls) {
+    const auto previous = EXEC_EVAL_EXPR_BATCH_SIZE.exchange(2);
+    auto restore =
+        folly::makeGuard([&] { EXEC_EVAL_EXPR_BATCH_SIZE.store(previous); });
+    auto old_schema = std::make_shared<Schema>();
+    const auto pk = old_schema->AddDebugField("id", DataType::INT64);
+    old_schema->set_primary_field_id(pk);
+    const auto score =
+        old_schema->AddDebugArrayField("reviews[score]", DataType::INT32, true);
+    auto storage_proto = old_schema->ToProto();
+    for (auto [id, name] : {std::pair{RowFieldID, "RowID"},
+                            std::pair{TimestampFieldID, "Timestamp"}}) {
+        auto* system = storage_proto.add_fields();
+        system->set_fieldid(id.get());
+        system->set_name(name);
+        system->set_data_type(proto::schema::DataType::Int64);
+    }
+    old_schema = Schema::ParseFrom(storage_proto);
+    old_schema->set_schema_version(1);
+    auto schema = std::make_shared<Schema>(*old_schema);
+    schema->set_schema_version(2);
+    const FieldId body(220);
+    proto::schema::FieldSchema field;
+    field.set_fieldid(body.get());
+    field.set_name("reviews[body]");
+    field.set_data_type(proto::schema::DataType::Array);
+    field.set_element_type(proto::schema::DataType::VarChar);
+    field.set_nullable(true);
+    field.set_element_nullable(true);
+    for (const auto* key : {"enable_match",
+                            "enable_analyzer",
+                            "__struct_sub_field_text_match__"}) {
+        auto* param = field.add_type_params();
+        param->set_key(key);
+        param->set_value("true");
+    }
+    auto* warmup = field.add_type_params();
+    warmup->set_key("warmup");
+    warmup->set_value("disable");
+    schema->AddField(FieldMeta::ParseFrom(field));
+
+    const std::vector<int64_t> ids{0, 1, 2, 3, 4};
+    const int64_t n = ids.size();
+    const bool valid[]{true, true, true, true, false};
+    const std::vector<std::vector<int32_t>> values{{1, 0}, {}, {1}, {0}, {}};
+    std::vector<proto::schema::ScalarField> scores(n);
+    for (int64_t i = 0; i < n; ++i) {
+        auto* integers = scores[i].mutable_int_data();
+        for (auto value : values[i]) {
+            integers->add_data(value);
+        }
+    }
+    auto insert = std::make_unique<InsertRecordProto>();
+    insert->set_num_rows(n);
+    insert->mutable_fields_data()->AddAllocated(
+        CreateDataArrayFrom(ids.data(), nullptr, n, (*old_schema)[pk])
+            .release());
+    insert->mutable_fields_data()->AddAllocated(
+        CreateDataArrayFrom(scores.data(), valid, n, (*old_schema)[score])
+            .release());
+    GeneratedData generated;
+    generated.raw_ = insert.release();
+    generated.schema_ = old_schema;
+    generated.row_ids_ = ids;
+    generated.timestamps_.assign(ids.begin(), ids.end());
+
+    proto::segcore::SegmentLoadInfo info;
+    info.set_collectionid(1);
+    info.set_partitionid(2);
+    info.set_segmentid(3);
+    info.set_num_of_rows(n);
+    const auto unique =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto path =
+        TestRemotePath + "/missing-struct-text-" + std::to_string(unique);
+    auto cleanup = folly::makeGuard([&] { std::filesystem::remove_all(path); });
+    if (GetParam()) {
+        arrow::Int64Builder ids_builder;
+        ASSERT_TRUE(ids_builder.AppendValues(ids).ok());
+        const auto ids_column = ids_builder.Finish().ValueOrDie();
+        arrow::BinaryBuilder scores_builder;
+        for (int64_t i = 0; i < n; ++i) {
+            ASSERT_TRUE(
+                (valid[i] ? scores_builder.Append(scores[i].SerializeAsString())
+                          : scores_builder.AppendNull())
+                    .ok());
+        }
+        const auto scores_column = scores_builder.Finish().ValueOrDie();
+        arrow::ArrayVector columns;
+        for (const auto id : old_schema->get_field_ids()) {
+            columns.push_back(id == score ? scores_column : ids_column);
+        }
+        const auto batch = arrow::RecordBatch::Make(
+            old_schema->ConvertToLoonArrowSchema(), n, std::move(columns));
+        const auto version = test::WriteRecordBatchesToV3(
+            old_schema,
+            path,
+            {batch},
+            test::GenerateColumnGroupPattern(old_schema));
+        info.set_storageversion(STORAGE_V3);
+        info.set_manifest_path(
+            nlohmann::json{{"base_path", path}, {"ver", version}}.dump());
+    } else {
+        const auto source = PrepareInsertBinlog(
+            1,
+            2,
+            3,
+            generated,
+            storage::RemoteChunkManagerSingleton::GetInstance()
+                .GetRemoteChunkManager(),
+            "",
+            {},
+            path + "/");
+        for (const auto& [id, data] : source.field_infos) {
+            auto* binlog = info.add_binlog_paths();
+            binlog->set_fieldid(id);
+            for (const auto& file : data.insert_files) {
+                auto* log = binlog->add_binlogs();
+                log->set_entries_num(n);
+                log->set_log_path(file);
+                log->set_log_size(std::filesystem::file_size(file));
+            }
+        }
+    }
+
+    ScopedSchemaHandle handle(*schema);
+    // Initial loads also need this path before DataNode publishes text stats.
+    for (const bool reopen : {false, true}) {
+        SCOPED_TRACE(reopen);
+        auto segment = CreateSealedSegment(reopen ? old_schema : schema);
+        segment->SetLoadInfo(info);
+        tracer::TraceContext trace;
+        segment->Load(trace, nullptr);
+        if (reopen) {
+            segment->Reopen(schema);
+        }
+        auto* sealed = dynamic_cast<ChunkedSegmentSealedImpl*>(segment.get());
+        ASSERT_NE(sealed, nullptr);
+        auto state = sealed->TestGetPublishedStateSnapshot();
+        auto column = state->runtime->fields.at(body);
+        EXPECT_FALSE(column->CellsLoaded(ids.data(), n));
+        auto shape = segment->GetStructElementOffsets(body);
+        ASSERT_NE(shape, nullptr);
+        EXPECT_EQ(shape->GetTotalElementCount(), 4);
+        ASSERT_TRUE(shape->HasRowValidity());
+        EXPECT_FALSE(shape->IsRowValid(4));
+
+        const std::vector<std::pair<std::string, std::vector<bool>>> cases{
+            {R"(match_any(reviews, text_match($[body], "new")))",
+             {false, false, false, false, false}},
+            {R"(match_any(reviews, not text_match($[body], "new")))",
+             {false, false, false, false, false}},
+            {R"(match_all(reviews, phrase_match($[body], "new york")))",
+             {false, true, false, false, false}},
+            {R"(match_all(reviews, not text_match($[body], "new")))",
+             {false, true, false, false, false}},
+            {R"(match_most(reviews, text_match($[body], "new"), threshold=0))",
+             {true, true, true, true, false}},
+            {R"(match_any(reviews, $[score] == 1 || text_match($[body], "new")))",
+             {true, false, true, false, false}},
+            {R"(match_any(reviews, $[score] == 1 && not text_match($[body], "new")))",
+             {false, false, false, false, false}},
+        };
+        for (const auto& [query, expected] : cases) {
+            SCOPED_TRACE(query);
+            auto bytes = handle.Parse(query);
+            auto plan =
+                CreateRetrievePlanByExpr(schema, bytes.data(), bytes.size());
+            auto node = plan->plan_node_->plannodes_->sources().front();
+            auto hits = ExecuteQueryExpr(node, segment.get(), n, MAX_TIMESTAMP);
+            ASSERT_EQ(hits.size(), n);
+            for (int64_t i = 0; i < n; ++i) {
+                EXPECT_EQ(bool(hits[i]), expected[i]);
+            }
+            exec::OffsetVector offsets{3, 1, 3, 4, 0};
+            auto batch = test::gen_filter_res(
+                node.get(), segment.get(), n, MAX_TIMESTAMP, &offsets);
+            ASSERT_EQ(batch->size(), offsets.size());
+            TargetBitmapView selected(batch->GetRawData(), batch->size());
+            for (size_t i = 0; i < offsets.size(); ++i) {
+                EXPECT_EQ(bool(selected[i]), expected[offsets[i]]);
+            }
+            EXPECT_FALSE(column->CellsLoaded(ids.data(), n));
+        }
+        if (GetParam()) {
+            // The same segment can gain a real child in a later manifest.
+            // Its former default-filled text version must be replaced.
+            arrow::Int64Builder ids_builder;
+            ASSERT_TRUE(ids_builder.AppendValues(ids).ok());
+            const auto ids_column = ids_builder.Finish().ValueOrDie();
+            arrow::BinaryBuilder scores_builder;
+            auto strings = std::make_shared<arrow::StringBuilder>();
+            arrow::ListBuilder bodies_builder(
+                arrow::default_memory_pool(),
+                strings,
+                GetArrowDataType((*schema)[body]));
+            const std::vector<std::vector<std::string>> bodies{
+                {"new", "old"}, {}, {"old"}, {"new"}, {}};
+            for (int64_t i = 0; i < n; ++i) {
+                ASSERT_TRUE((valid[i] ? scores_builder.Append(
+                                            scores[i].SerializeAsString())
+                                      : scores_builder.AppendNull())
+                                .ok());
+                ASSERT_TRUE((valid[i] ? bodies_builder.Append()
+                                      : bodies_builder.AppendNull())
+                                .ok());
+                for (const auto& value : bodies[i]) {
+                    ASSERT_TRUE(strings->Append(value).ok());
+                }
+            }
+            const auto scores_column = scores_builder.Finish().ValueOrDie();
+            const auto bodies_column = bodies_builder.Finish().ValueOrDie();
+            arrow::ArrayVector columns;
+            for (const auto id : schema->get_field_ids()) {
+                columns.push_back(id == body ? bodies_column
+                                             : id == score ? scores_column
+                                                           : ids_column);
+            }
+            const auto batch = arrow::RecordBatch::Make(
+                schema->ConvertToLoonArrowSchema(), n, std::move(columns));
+            const auto present_path =
+                path + "/present-" + std::to_string(reopen);
+            const auto version = test::WriteRecordBatchesToV3(
+                schema,
+                present_path,
+                {batch},
+                test::GenerateColumnGroupPattern(schema));
+            auto present_info = info;
+            present_info.set_manifest_path(nlohmann::json{
+                {"base_path", present_path},
+                {"ver", version}}.dump());
+            OpContext context;
+            sealed->Reopen(&context, present_info);
+            auto bytes = handle.Parse(
+                R"(match_any(reviews, text_match($[body], "new")))");
+            auto plan =
+                CreateRetrievePlanByExpr(schema, bytes.data(), bytes.size());
+            auto node = plan->plan_node_->plannodes_->sources().front();
+            auto hits = ExecuteQueryExpr(node, segment.get(), n, MAX_TIMESTAMP);
+            const std::vector<bool> expected{true, false, false, true, false};
+            ASSERT_EQ(hits.size(), n);
+            for (int64_t i = 0; i < n; ++i) {
+                EXPECT_EQ(bool(hits[i]), expected[i]);
+            }
+            const auto old_holder =
+                std::get<std::shared_ptr<index::TextMatchIndexHolder>>(
+                    state->runtime->text_indexes.at(body));
+            EXPECT_EQ(old_holder->get()->Count(), 4);
+            EXPECT_TRUE(old_holder->get()->MatchQuery("new", 1).none());
+            EXPECT_FALSE(column->CellsLoaded(ids.data(), n));
+        }
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(StorageFormats,
+                         MatchExprMissingStructText,
+                         ::testing::Bool());

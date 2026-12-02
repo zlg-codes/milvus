@@ -16,9 +16,21 @@ package packed
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/milvus-io/milvus/pkg/v3/proto/datapb"
 )
+
+const textIndexInvalidatedMetadataKey = "invalidated"
+
+// InvalidatedTextIndexStatEntry replaces a file-free completion when its
+// column becomes physical. Readers omit it until a new text build replaces it.
+func InvalidatedTextIndexStatEntry(fieldID int64) StatEntry {
+	return StatEntry{
+		Key:      fmt.Sprintf("text_index.%d", fieldID),
+		Metadata: map[string]string{textIndexInvalidatedMetadataKey: "true"},
+	}
+}
 
 // FieldBinlogStatEntry builds a StatEntry from a FieldBinlog with the given key prefix.
 // For example: FieldBinlogStatEntry("bloom_filter", stats.GetFieldID(), stats)
@@ -52,6 +64,7 @@ func TextIndexStatEntries(textStats map[int64]*datapb.TextIndexStats, scalarInde
 				"log_size":                     fmt.Sprintf("%d", ts.GetLogSize()),
 				"memory_size":                  fmt.Sprintf("%d", ts.GetMemorySize()),
 				"current_scalar_index_version": fmt.Sprintf("%d", scalarIndexVersion),
+				"all_rows_null":                strconv.FormatBool(ts.GetAllRowsNull()),
 			},
 		})
 	}

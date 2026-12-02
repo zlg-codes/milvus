@@ -384,7 +384,7 @@ func checkNestedArrayTypeSchemaCapacity(fieldSchema *schemapb.FieldSchema) error
 
 func checkFieldSchema(fieldSchemas []*schemapb.FieldSchema) error {
 	for _, fieldSchema := range fieldSchemas {
-		if err := schemautil.RejectStructSubFieldOriginMarker(fieldSchema); err != nil {
+		if err := schemautil.RejectInternalFieldTypeParams(fieldSchema); err != nil {
 			return err
 		}
 		if err := typeutil.ValidateFieldTypeSchema(fieldSchema); err != nil {
@@ -514,16 +514,16 @@ func checkFieldSchema(fieldSchemas []*schemapb.FieldSchema) error {
 	return nil
 }
 
-// rejectStructSubFieldOriginMarkers rejects user-supplied sub-fields that carry
-// the internal origin marker. It is not part of checkStructArrayFieldSchema
+// rejectInternalStructSubFieldParams rejects user-supplied sub-fields that carry
+// internal markers. It is not part of checkStructArrayFieldSchema
 // because that check also runs on an existing struct merged with an added
 // sub-field, whose earlier added sub-fields carry the marker legitimately.
 // schemautil.ValidateStructSubFieldTextMatch stays out of it for the same
 // reason: stored sub-fields may carry enable_match or enable_analyzer.
-func rejectStructSubFieldOriginMarkers(schemas []*schemapb.StructArrayFieldSchema) error {
+func rejectInternalStructSubFieldParams(schemas []*schemapb.StructArrayFieldSchema) error {
 	for _, structField := range schemas {
 		for _, field := range structField.GetFields() {
-			if err := schemautil.RejectStructSubFieldOriginMarker(field); err != nil {
+			if err := schemautil.RejectInternalFieldTypeParams(field); err != nil {
 				return err
 			}
 		}

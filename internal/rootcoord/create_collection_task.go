@@ -203,13 +203,17 @@ func (t *createCollectionTask) validateSchema(ctx context.Context, schema *schem
 		if err := validateRestoredStructSubFieldOriginMarkers(schema.GetStructArrayFields()); err != nil {
 			return err
 		}
+		if err := schemautil.ValidateRestoredStructSubFieldTextMatch(schema.GetStructArrayFields()); err != nil {
+			return err
+		}
 	} else {
-		if err := rejectStructSubFieldOriginMarkers(schema.GetStructArrayFields()); err != nil {
+		if err := rejectInternalStructSubFieldParams(schema.GetStructArrayFields()); err != nil {
 			return err
 		}
 		if err := validateCollectionArrayTextMatch(schema); err != nil {
 			return err
 		}
+		schemautil.MarkStructSubFieldsTextMatch(schema.GetStructArrayFields())
 	}
 	if err := checkStructArrayFieldSchema(schema.GetStructArrayFields()); err != nil {
 		return err
@@ -649,6 +653,15 @@ func (t *createCollectionTask) prepareSchema(ctx context.Context) error {
 	}
 	if t.preserveFieldID {
 		mlog.Info(ctx, "preserve field IDs from schema during create collection", mlog.FieldCollectionName(t.Req.CollectionName))
+		// Snapshots may carry bare child names. Bind them to their actual
+		// parent before field-only helpers distinguish them from top-level arrays.
+		for _, parent := range t.body.CollectionSchema.GetStructArrayFields() {
+			for _, child := range parent.GetFields() {
+				if _, err := normalizeStructSubFieldName(parent.GetName(), child); err != nil {
+					return err
+				}
+			}
+		}
 		if err := validatePreservedFieldIDs(t.body.CollectionSchema); err != nil {
 			return err
 		}

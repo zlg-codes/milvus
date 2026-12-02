@@ -638,6 +638,10 @@ message TextIndexStats {
   int64 memory_size = 5;
   int64 buildID = 6;
   int32 current_scalar_index_version = 7;
+  // The authoritative segment inventory contains no column for this field.
+  // This is a completed, file-free result; readers reconstruct null elements
+  // from the stored StructArray sibling rather than opening a text index.
+  bool all_rows_null = 8;
 }
 
 message JsonKeyStats {

@@ -2583,6 +2583,17 @@ CacheRawDataAndFillMissing(const MemFileManagerImplPtr& file_manager,
         lack_binlog_rows -= field_data->get_num_rows();
     }
 
+    const auto& field_schema = file_manager->GetFieldDataMeta().field_schema;
+    if (index::GetValueFromConfigOrFallback<bool>(
+            config, "is_text_match", false) &&
+        field_schema.data_type() == proto::schema::DataType::Array &&
+        IsStructSubField(field_schema.name()) && lack_binlog_rows != 0) {
+        ThrowInfo(DataFormatBroken,
+                  "struct text field {} does not cover every segment row; "
+                  "missing row positions are unknown",
+                  field_schema.fieldid());
+    }
+
     if (lack_binlog_rows > 0) {
         LOG_INFO("create index lack binlog detected, lack row num: {}",
                  lack_binlog_rows);
