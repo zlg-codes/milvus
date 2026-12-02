@@ -49,7 +49,7 @@ TextMatchIndex::Count() {
                            : InvertedIndexTantivy<std::string>::Count();
 }
 
-TargetBitmap
+const TargetBitmap
 TextMatchIndex::IsNull() {
     return all_null_count_ ? TargetBitmap(*all_null_count_, true)
                            : InvertedIndexTantivy<std::string>::IsNull();
