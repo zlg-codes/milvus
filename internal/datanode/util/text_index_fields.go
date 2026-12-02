@@ -19,6 +19,8 @@ package util
 import (
 	"context"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/milvus-io/milvus-proto/go-api/v3/schemapb"
 	"github.com/milvus-io/milvus/internal/storage"
 	"github.com/milvus-io/milvus/internal/storagev2/packed"
@@ -29,8 +31,8 @@ import (
 	"github.com/milvus-io/milvus/pkg/v3/util/typeutil"
 )
 
-// TextIndexSource describes the immutable source (or freshly compacted output)
-// from which a worker builds text indexes.
+// TextIndexSource is the immutable input (or newly compacted output) used by a
+// worker to build ordinary persistent text indexes.
 type TextIndexSource struct {
 	StorageVersion                       int64
 	Manifest                             string
@@ -40,30 +42,22 @@ type TextIndexSource struct {
 	PluginContext                        *indexcgopb.StoragePluginContext
 }
 
-// MissingStructTextIndexFields proves complete column absence once per worker
-// task. A partially stored field is present: its build must retain schema-diff
-// row alignment rather than treating its missing rows as an all-null column.
-// DataCoord never needs to inspect storage while polling readiness.
-func MissingStructTextIndexFields(ctx context.Context, schema *schemapb.CollectionSchema, source TextIndexSource) (map[int64]struct{}, error) {
-	missing := make(map[int64]struct{})
-	for _, structField := range schema.GetStructArrayFields() {
-		for _, field := range structField.GetFields() {
+// StructTextIndexSources supplies request-local shape inputs for absent struct
+// text children. Stored children keep the existing build path. An absent child
+// is still built and uploaded normally; its sibling supplies row validity and
+// element counts, with no synthetic completion state in segment metadata.
+func StructTextIndexSources(ctx context.Context, schema *schemapb.CollectionSchema, source TextIndexSource) (map[int64]*indexcgopb.StructTextIndexSource, error) {
+	targets := make(map[int64]*schemapb.StructArrayFieldSchema)
+	for _, st := range schema.GetStructArrayFields() {
+		for _, field := range st.GetFields() {
 			if typeutil.IsTextMatchEnabled(field) {
-				missing[field.GetFieldID()] = struct{}{}
+				targets[field.GetFieldID()] = st
 			}
 		}
 	}
-	if len(missing) == 0 {
-		return missing, nil
+	if len(targets) == 0 {
+		return nil, nil
 	}
-	removePresent := func(fields map[int64]struct{}) {
-		for fieldID := range fields {
-			delete(missing, fieldID)
-		}
-	}
-
-	// A recorded group can prove presence without another manifest/footer read.
-	// An incomplete or cached group list cannot prove absence on a V3 segment.
 	present := make(map[int64]struct{})
 	for _, group := range source.InsertLogs {
 		for _, fieldID := range group.GetChildFields() {
@@ -73,10 +67,53 @@ func MissingStructTextIndexFields(ctx context.Context, schema *schemapb.Collecti
 			present[group.GetFieldID()] = struct{}{}
 		}
 	}
-	removePresent(present)
-	if len(missing) == 0 {
-		return missing, nil
+	allStored := true
+	for fieldID := range targets {
+		if _, ok := present[fieldID]; !ok {
+			allStored = false
+			break
+		}
 	}
+	if allStored {
+		return nil, nil
+	}
+	present, err := textIndexSourceFields(ctx, source, present)
+	if err != nil {
+		return nil, err
+	}
+	inputs := make(map[int64]*indexcgopb.StructTextIndexSource)
+	for fieldID, st := range targets {
+		if _, ok := present[fieldID]; ok {
+			continue
+		}
+		sibling := StructShapeProvider(st, present, nil)
+		input := &indexcgopb.StructTextIndexSource{}
+		if sibling != nil {
+			input.SiblingFieldSchema = proto.Clone(sibling).(*schemapb.FieldSchema)
+			if source.StorageVersion == storage.StorageV1 {
+				for _, group := range source.InsertLogs {
+					if group.GetFieldID() != sibling.GetFieldID() {
+						continue
+					}
+					for _, binlog := range group.GetBinlogs() {
+						input.SiblingInsertFiles = append(input.SiblingInsertFiles,
+							getInsertLogPath(binlog, source.StorageConfig, source.CollectionID,
+								source.PartitionID, source.SegmentID, sibling.GetFieldID()))
+					}
+				}
+				if len(input.GetSiblingInsertFiles()) == 0 {
+					return nil, merr.WrapErrDataIntegrityMsg("stored struct text sibling %d has no binlog files", sibling.GetFieldID())
+				}
+			}
+		}
+		// An empty present message describes an absent whole struct. The
+		// normal builder emits null rows with zero elements for that input.
+		inputs[fieldID] = input
+	}
+	return inputs, nil
+}
+
+func textIndexSourceFields(ctx context.Context, source TextIndexSource, present map[int64]struct{}) (map[int64]struct{}, error) {
 	if source.Manifest != "" {
 		fields, err := packed.GetManifestFieldIDs(source.Manifest, source.StorageConfig)
 		if err != nil {
@@ -85,18 +122,15 @@ func MissingStructTextIndexFields(ctx context.Context, schema *schemapb.Collecti
 		if len(fields) == 0 {
 			return nil, merr.WrapErrDataIntegrityMsg("struct text-index source manifest contains no physical fields")
 		}
-		removePresent(fields)
-		return missing, nil
+		return fields, nil
 	}
-
-	// Old packed metadata keys FieldID by group and omits ChildFields. Read each
-	// unknown group's file footers, preserving the union across old/new files.
-	// A failed or incomplete footer response is not evidence of column absence.
+	for _, group := range source.InsertLogs {
+		if len(group.GetBinlogs()) == 0 {
+			return nil, merr.WrapErrDataIntegrityMsg("text-index source group %d contains no physical files", group.GetFieldID())
+		}
+	}
 	if source.StorageVersion != storage.StorageV1 {
 		for _, group := range source.InsertLogs {
-			if len(group.GetBinlogs()) == 0 {
-				return nil, merr.WrapErrDataIntegrityMsg("packed text-index source group %d contains no physical files", group.GetFieldID())
-			}
 			if len(group.GetChildFields()) > 0 {
 				continue
 			}
@@ -107,9 +141,6 @@ func MissingStructTextIndexFields(ctx context.Context, schema *schemapb.Collecti
 			for _, binlog := range group.GetBinlogs() {
 				paths = append(paths, getInsertLogPath(binlog, source.StorageConfig,
 					source.CollectionID, source.PartitionID, source.SegmentID, group.GetFieldID()))
-			}
-			if len(paths) == 0 {
-				return nil, merr.WrapErrDataIntegrityMsg("packed text-index source group %d has no physical files or field inventory", group.GetFieldID())
 			}
 			perFile, err := packed.GetPackedFileFieldIDs(paths, source.StorageConfig, source.PluginContext)
 			if err != nil {
@@ -131,6 +162,5 @@ func MissingStructTextIndexFields(ctx context.Context, schema *schemapb.Collecti
 	if len(present) == 0 {
 		return nil, merr.WrapErrDataIntegrityMsg("struct text-index source contains no physical field inventory")
 	}
-	removePresent(present)
-	return missing, nil
+	return present, nil
 }

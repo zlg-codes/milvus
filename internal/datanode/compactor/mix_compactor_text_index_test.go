@@ -128,7 +128,7 @@ func TestMixCompaction_createTextIndex_PropagatesError(t *testing.T) {
 	assert.ErrorIs(t, err, assert.AnError)
 }
 
-func TestCompactionTextIndexUsesOutputPhysicalFields(t *testing.T) {
+func TestCompactionTextIndexBuildsStoredAndMissingChildren(t *testing.T) {
 	paramtable.Init()
 	for _, present := range []bool{false, true} {
 		t.Run(fmt.Sprintf("present=%t", present), func(t *testing.T) {
@@ -143,33 +143,31 @@ func TestCompactionTextIndexUsesOutputPhysicalFields(t *testing.T) {
 				&commonpb.KeyValuePair{Key: common.StructSubFieldTextMatchKey, Value: "true"},
 				&commonpb.KeyValuePair{Key: common.StructSubFieldAddedKey, Value: "true"})
 			schema.Fields = nil
-			schema.StructArrayFields = []*schemapb.StructArrayFieldSchema{{FieldID: 200, Name: "s", Fields: []*schemapb.FieldSchema{child}}}
+			schema.StructArrayFields = []*schemapb.StructArrayFieldSchema{{FieldID: 200, Name: "s", Fields: []*schemapb.FieldSchema{
+				child, {FieldID: 202, Name: "s[id]", DataType: schemapb.DataType_Array, ElementType: schemapb.DataType_Int64},
+			}}}
 			fields := map[int64]struct{}{202: {}}
 			if present {
 				fields[201] = struct{}{}
 			}
 			read := mockey.Mock(packed.GetManifestFieldIDs).Return(fields, nil).Build()
 			defer read.UnPatch()
-			build := mockey.Mock(indexcgowrapper.CreateIndex).To(func(_ context.Context, _ *indexcgopb.BuildIndexInfo) (indexcgowrapper.CodecIndex, error) {
+			build := mockey.Mock(indexcgowrapper.CreateIndex).To(func(_ context.Context, params *indexcgopb.BuildIndexInfo) (indexcgowrapper.CodecIndex, error) {
+				if present {
+					require.Nil(t, params.GetStructTextSource())
+				} else {
+					require.NotNil(t, params.GetStructTextSource())
+					require.Equal(t, int64(202), params.GetStructTextSource().GetSiblingFieldSchema().GetFieldID())
+				}
 				return fakeTextIndex{}, nil
 			}).Build()
 			defer build.UnPatch()
-			segment := &datapb.CompactionSegment{
-				SegmentID: 3, NumOfRows: 2, Manifest: packed.MarshalManifestPath("files/insert_log/1/2/3", 1),
-				// A null completion from an input must not survive materialization.
-				TextStatsLogs: map[int64]*datapb.TextIndexStats{201: {FieldID: 201, AllRowsNull: true}},
-			}
+			segment := &datapb.CompactionSegment{SegmentID: 3, NumOfRows: 2, Manifest: packed.MarshalManifestPath("files/insert_log/1/2/3", 1)}
 			stats, err := createTextIndex(context.Background(), nil, &datapb.CompactionPlan{PlanID: 10, Schema: schema}, compaction.GenParams(), storage.StorageV3, 1, 2, 3, 10, segment)
 			require.NoError(t, err)
 			require.NotNil(t, stats[201])
-			require.Equal(t, !present, stats[201].GetAllRowsNull())
-			if present {
-				require.EqualValues(t, 1, build.Times())
-				require.NotEmpty(t, stats[201].GetFiles())
-			} else {
-				require.Zero(t, build.Times())
-				require.Empty(t, stats[201].GetFiles())
-			}
+			require.EqualValues(t, 1, build.Times())
+			require.NotEmpty(t, stats[201].GetFiles())
 		})
 	}
 }

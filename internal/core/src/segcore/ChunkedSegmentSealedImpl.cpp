@@ -5681,8 +5681,7 @@ ChunkedSegmentSealedImpl::CreateTextIndexWithSchema(
     const SchemaPtr& schema_snapshot,
     milvus::OpContext* op_ctx,
     bool publish_marker,
-    RuntimeResourceState* runtime,
-    bool all_rows_null) {
+    RuntimeResourceState* runtime) {
     CheckCancellation(op_ctx,
                       id_,
                       field_id.get(),
@@ -5703,50 +5702,6 @@ ChunkedSegmentSealedImpl::CreateTextIndexWithSchema(
     build_guard.Register();
 
     const auto& field_meta = schema_snapshot->operator[](field_id);
-    auto register_index = [&](std::unique_ptr<index::TextMatchIndex> index,
-                              bool mmap_enabled) {
-        auto text_index_holder = std::make_shared<index::TextMatchIndexHolder>(
-            std::move(index), mmap_enabled);
-
-        CheckCancellation(op_ctx,
-                          id_,
-                          field_id.get(),
-                          "ChunkedSegmentSealedImpl::CreateTextIndex()");
-        target_runtime->text_indexes.emplace(field_id,
-                                             std::move(text_index_holder));
-        build_guard.Commit();
-
-        if (owned_runtime != nullptr) {
-            auto current = CapturePublishedState();
-            auto next = ClonePublishedState(current);
-            next->runtime = ToConstRuntimeState(std::move(owned_runtime));
-            if (publish_marker) {
-                next->load_info = CloneLoadInfoWithTextIndexCreated(
-                    next->load_info, field_id);
-            }
-            NormalizePublishedState(*next);
-            PublishStateOnline(std::move(next));
-        }
-    };
-    if (runtime == nullptr) {
-        const auto load_info = CaptureLoadInfoSnapshot();
-        all_rows_null = load_info != nullptr &&
-                        load_info->IsFieldFilledWithDefault(field_id);
-    }
-    if (field_meta.is_struct_varchar() && field_meta.enable_match() &&
-        field_meta.is_element_nullable() && all_rows_null) {
-        const auto mapping =
-            target_runtime->struct_element_offsets_map.find(field_id);
-        AssertInfo(
-            mapping != target_runtime->struct_element_offsets_map.end() &&
-                mapping->second != nullptr,
-            "missing struct shape for absent text field {}",
-            field_id.get());
-        register_index(std::make_unique<index::TextMatchIndex>(
-                           mapping->second->GetTotalElementCount()),
-                       false);
-        return;
-    }
     auto& cfg = storage::MmapManager::GetInstance().GetMmapConfig();
     std::unique_ptr<index::TextMatchIndex> index;
     std::string unique_id = GetUniqueFieldId(field_meta.get_id().get());
@@ -5952,7 +5907,28 @@ ChunkedSegmentSealedImpl::CreateTextIndexWithSchema(
     index->RegisterAnalyzer("milvus_tokenizer",
                             field_meta.get_analyzer_params().c_str());
 
-    register_index(std::move(index), cfg.GetScalarIndexEnableMmap());
+    auto text_index_holder = std::make_shared<index::TextMatchIndexHolder>(
+        std::move(index), cfg.GetScalarIndexEnableMmap());
+
+    CheckCancellation(op_ctx,
+                      id_,
+                      field_id.get(),
+                      "ChunkedSegmentSealedImpl::CreateTextIndex()");
+    target_runtime->text_indexes.emplace(field_id,
+                                         std::move(text_index_holder));
+    build_guard.Commit();
+
+    if (owned_runtime != nullptr) {
+        auto current = CapturePublishedState();
+        auto next = ClonePublishedState(current);
+        next->runtime = ToConstRuntimeState(std::move(owned_runtime));
+        if (publish_marker) {
+            next->load_info =
+                CloneLoadInfoWithTextIndexCreated(next->load_info, field_id);
+        }
+        NormalizePublishedState(*next);
+        PublishStateOnline(std::move(next));
+    }
 }
 
 void
@@ -5960,14 +5936,9 @@ ChunkedSegmentSealedImpl::CreateTextIndexWithSchema(
     FieldId field_id,
     const SchemaPtr& schema_snapshot,
     milvus::OpContext* op_ctx,
-    StagedStateCommitter& committer,
-    bool all_rows_null) {
-    CreateTextIndexWithSchema(field_id,
-                              schema_snapshot,
-                              op_ctx,
-                              false,
-                              committer.runtime(),
-                              all_rows_null);
+    StagedStateCommitter& committer) {
+    CreateTextIndexWithSchema(
+        field_id, schema_snapshot, op_ctx, false, committer.runtime());
 }
 
 void
@@ -7988,25 +7959,6 @@ ChunkedSegmentSealedImpl::PrepareLoadDiffForReopen(
         });
 
     CheckCancellation(op_ctx, id_, "ChunkedSegmentSealedImpl::ApplyLoadDiff()");
-    // Replacing a default-filled child must also replace its local text index.
-    // The published state retains the old holder if any later preparation fails.
-    const auto current_load_info = CaptureLoadInfoSnapshot();
-    auto retire_default_text = [&](FieldId field_id) {
-        if (current_load_info == nullptr ||
-            !current_load_info->IsFieldFilledWithDefault(field_id)) {
-            return;
-        }
-        committer.Commit(
-            [&](RuntimeResourceState& runtime, PublishedSegmentState&) {
-                runtime.text_indexes.erase(field_id);
-            });
-    };
-    for (const auto& [field_id, info] : diff.text_indexes_to_load) {
-        retire_default_text(field_id);
-    }
-    for (const auto& field_id : diff.text_indexes_to_create) {
-        retire_default_text(field_id);
-    }
     if (!diff.text_indexes_to_load.empty()) {
         LoadBatchTextIndexes(op_ctx,
                              diff.text_indexes_to_load,
@@ -8042,14 +7994,8 @@ ChunkedSegmentSealedImpl::PrepareLoadDiffForReopen(
     CheckCancellation(op_ctx, id_, "ChunkedSegmentSealedImpl::ApplyLoadDiff()");
     if (!diff.text_indexes_to_create.empty()) {
         for (const auto& field_id : diff.text_indexes_to_create) {
-            // Only authoritative default-fill provenance qualifies.
-            const bool all_rows_null =
-                segment_load_info.IsFieldFilledWithDefault(field_id) ||
-                std::find(diff.fields_to_fill_default.begin(),
-                          diff.fields_to_fill_default.end(),
-                          field_id) != diff.fields_to_fill_default.end();
             CreateTextIndexWithSchema(
-                field_id, schema_snapshot, op_ctx, committer, all_rows_null);
+                field_id, schema_snapshot, op_ctx, committer);
             RecordTextIndexCreated(segment_load_info, field_id);
             committer.Commit([&](RuntimeResourceState&,
                                  PublishedSegmentState& staged_state) {

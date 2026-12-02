@@ -491,9 +491,6 @@ func resolveStatsWithBasePaths(src *querypb.SegmentLoadInfo) (
 
 	textBasePaths := make(map[int64]string, len(textStats))
 	for fieldID, stats := range textStats {
-		if stats.GetAllRowsNull() {
-			continue
-		}
 		textBasePaths[fieldID] = metautil.BuildTextIndexPrefix(rootPath,
 			stats.GetBuildID(), stats.GetVersion(),
 			src.GetCollectionID(), src.GetPartitionID(), src.GetSegmentID(), fieldID)
@@ -594,9 +591,7 @@ func convertTextIndexStats(src map[int64]*datapb.TextIndexStats, basePaths map[i
 
 	result := make(map[int64]*segcorepb.TextIndexStats, len(src))
 	for k, v := range src {
-		// A physically absent child has no Tantivy files to load. Segcore uses
-		// the segment's stored fields and struct offsets to evaluate it.
-		if v == nil || v.GetAllRowsNull() {
+		if v == nil {
 			continue
 		}
 

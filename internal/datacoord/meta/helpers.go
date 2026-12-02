@@ -108,8 +108,6 @@ func NeedDoTextIndex(segment *SegmentInfo, fieldIDs []UniqueID, allowUnsorted bo
 	}
 
 	for _, fieldID := range fieldIDs {
-		// A durable AllRowsNull entry is a completed result for a column proven
-		// absent by the worker. Missing/incomplete binlogs alone prove nothing.
 		if segment.GetTextStatsLogs() == nil {
 			return true
 		}

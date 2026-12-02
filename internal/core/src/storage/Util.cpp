@@ -2570,6 +2570,89 @@ GetTextFieldDatasFromManifest(
     return field_datas;
 }
 
+FieldDataPtr
+CreateMissingStructTextFieldData(const proto::schema::FieldSchema& field,
+                                 int64_t rows,
+                                 const FieldDataPtr& sibling) {
+    const auto meta = FieldMeta::ParseFrom(field);
+    AssertInfo(
+        meta.is_struct_varchar() &&
+            (sibling == nullptr || meta.is_element_nullable()),
+        "missing text elements require an element-nullable struct child");
+    AssertInfo(rows >= 0 && (sibling == nullptr || sibling->Length() == rows),
+               "missing struct text input has inconsistent row count");
+    if (sibling == nullptr && !meta.is_native_list_array()) {
+        if (meta.is_nullable()) {
+            return CreateFieldDataFromDefaultValue(
+                DataType::ARRAY, true, rows, std::nullopt);
+        }
+        ScalarFieldProto empty;
+        empty.mutable_string_data();
+        std::vector<Array> values(rows, Array(empty));
+        auto data = std::make_shared<FieldData<Array>>(DataType::ARRAY, false);
+        data->FillFieldData(values.data(), rows);
+        return data;
+    }
+    const auto check = [](const arrow::Status& status) {
+        if (!status.ok()) {
+            ThrowInfo(ArrowStatusToErrorCode(status),
+                      "failed to reconstruct missing struct text input: {}",
+                      status.ToString());
+        }
+    };
+    auto strings = std::make_shared<arrow::StringBuilder>();
+    arrow::ListBuilder lists(
+        arrow::default_memory_pool(), strings, GetArrowDataType(meta));
+    const bool native_array =
+        sibling != nullptr &&
+        dynamic_cast<const FieldData<ArrayValue>*>(sibling.get()) != nullptr;
+    for (int64_t row = 0; row < rows; ++row) {
+        if (sibling == nullptr) {
+            check(meta.is_nullable() ? lists.AppendNull() : lists.Append());
+            continue;
+        }
+        if (!sibling->is_valid(row)) {
+            if (!meta.is_nullable()) {
+                ThrowInfo(DataFormatBroken,
+                          "non-nullable struct text field {} has null sibling "
+                          "row {}",
+                          field.fieldid(),
+                          row);
+            }
+            check(lists.AppendNull());
+            continue;
+        }
+        int64_t elements;
+        if (sibling->get_data_type() == DataType::ARRAY) {
+            elements =
+                native_array
+                    ? static_cast<const ArrayValue*>(sibling->RawValue(row))
+                          ->size()
+                    : static_cast<const Array*>(sibling->RawValue(row))
+                          ->length();
+        } else if (sibling->get_data_type() == DataType::VECTOR_ARRAY) {
+            elements = static_cast<const VectorArray*>(sibling->RawValue(row))
+                           ->length();
+        } else {
+            ThrowInfo(DataFormatBroken,
+                      "struct text shape source has incompatible type {}",
+                      sibling->get_data_type());
+        }
+        check(lists.Append());
+        check(strings->AppendNulls(elements));
+    }
+    auto result = lists.Finish();
+    check(result.status());
+    auto data = CreateFieldData(DataType::ARRAY,
+                                DataType::VARCHAR,
+                                meta.is_nullable(),
+                                1,
+                                rows,
+                                meta.get_array_type_schema());
+    data->FillFieldData(std::move(result).ValueOrDie());
+    return data;
+}
+
 std::vector<FieldDataPtr>
 CacheRawDataAndFillMissing(const MemFileManagerImplPtr& file_manager,
                            const Config& config) {

@@ -112,6 +112,7 @@ class MemFileManagerImpl : public FileManagerImpl {
     std::map<std::string, int64_t> remote_paths_to_size_;
 
     size_t added_total_mem_size_ = 0;
+    std::optional<StructTextIndexSource> struct_text_source_;
 };
 
 using MemFileManagerImplPtr = std::shared_ptr<MemFileManagerImpl>;

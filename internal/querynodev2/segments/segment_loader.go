@@ -918,9 +918,6 @@ func separateLoadInfoV2(loadInfo *querypb.SegmentLoadInfo, schema *schemapb.Coll
 	// Match the writer's primary storage root; local stats do not use MinIO's prefix.
 	rootPath := binlog.GetRootPath()
 	for fieldID, stats := range textIndexedInfo {
-		if stats.GetAllRowsNull() {
-			continue
-		}
 		if _, ok := textBasePaths[fieldID]; !ok {
 			textBasePaths[fieldID] = metautil.BuildTextIndexPrefix(rootPath,
 				stats.GetBuildID(), stats.GetVersion(),

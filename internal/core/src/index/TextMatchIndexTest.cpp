@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
 #include <stdint.h>
+#include <algorithm>
 #include <boost/filesystem.hpp>
 #include <chrono>
 #include <initializer_list>
@@ -49,6 +50,7 @@
 #include "index/Meta.h"
 #include "index/TextMatchIndex.h"
 #include "index/Utils.h"
+#include "indexbuilder/ScalarIndexCreator.h"
 #include "knowhere/comp/index_param.h"
 #include "milvus-storage/lob_column/lob_column_manager.h"
 #include "milvus-storage/lob_column/lob_column_writer.h"
@@ -73,6 +75,7 @@
 #include "storage/Util.h"
 #include "storage/loon_ffi/property_singleton.h"
 #include "test_utils/DataGen.h"
+#include "test_utils/ManifestTestUtil.h"
 #include "test_utils/GenExprProto.h"
 #include "test_utils/storage_test_utils.h"
 
@@ -419,20 +422,161 @@ TEST(TextMatch, FuzzyIndex) {
     }
 }
 
-TEST(TextMatch, AllNullStructDocumentsNeedNoEngine) {
-    for (const int64_t count : {0, 4}) {
-        index::TextMatchIndex index(count);
-        index.ComputeByteSize();
-        EXPECT_EQ(index.ByteSize(), 0);
-        EXPECT_EQ(index.Count(), count);
-        auto hits = index.MatchQuery("new", 1);
-        EXPECT_EQ(hits.size(), count);
-        EXPECT_TRUE(hits.none());
-        EXPECT_TRUE(index.PhraseMatchQuery("new york", 99).none());
-        EXPECT_TRUE(index.FuzzyMatchQuery("new", 1).none());
-        EXPECT_EQ(index.IsNull().size(), count);
-        EXPECT_EQ(index.IsNull().count(), count);
-        EXPECT_TRUE(index.IsNotNull().none());
+TEST(TextMatch, MissingStructTextBuildsOrdinaryIndexFromShape) {
+    for (const bool manifest : {false, true}) {
+        for (const bool has_sibling : {false, true}) {
+            SCOPED_TRACE(manifest);
+            SCOPED_TRACE(has_sibling);
+            const auto build_id = 40001 + 2 * manifest + has_sibling;
+            auto ctx = CreateTextMatchTestFileManagerContext(
+                build_id, proto::schema::DataType::Array);
+            const auto path = TestRemotePath + "/missing-struct-text-" +
+                              std::to_string(build_id);
+            boost::filesystem::remove_all(path);
+            boost::filesystem::create_directories(path);
+            ctx.set_stats_base_path(path + "/text");
+            auto& field = ctx.fieldDataMeta.field_schema;
+            field.set_fieldid(101);
+            field.set_name("reviews[body]");
+            field.set_element_type(proto::schema::DataType::VarChar);
+            field.set_nullable(true);
+            // An absent whole struct also supports the legacy Array layout.
+            field.set_element_nullable(has_sibling);
+            for (const auto* key : {"enable_analyzer",
+                                    "enable_match",
+                                    "__struct_sub_field_text_match__"}) {
+                auto* param = field.add_type_params();
+                param->set_key(key);
+                param->set_value("true");
+            }
+            ctx.struct_text_source.emplace();
+            proto::schema::FieldSchema sibling;
+            sibling.set_fieldid(102);
+            sibling.set_name("reviews[score]");
+            sibling.set_data_type(proto::schema::DataType::Array);
+            sibling.set_element_type(proto::schema::DataType::Int32);
+            sibling.set_nullable(true);
+            const auto insert_path = path + "/insert/1";
+            if (has_sibling) {
+                ctx.struct_text_source->sibling_field_schema = sibling;
+                ctx.struct_text_source->sibling_insert_files = {insert_path};
+            }
+            arrow::BinaryBuilder sibling_builder;
+            std::vector<Array> sibling_rows;
+            for (const int length : {2, 0, -1, 1}) {
+                proto::schema::ScalarField row;
+                row.mutable_int_data()->mutable_data()->Resize(
+                    std::max(0, length), 7);
+                sibling_rows.emplace_back(row);
+                ASSERT_TRUE((length < 0 ? sibling_builder.AppendNull()
+                                        : sibling_builder.Append(
+                                              row.SerializeAsString()))
+                                .ok());
+            }
+            Config config{{INSERT_FILES_KEY, std::vector<std::string>{}},
+                          {INDEX_NUM_ROWS_KEY, 4},
+                          {DATA_TYPE_KEY, DataType::ARRAY},
+                          {ELEMENT_TYPE_KEY, DataType::VARCHAR},
+                          {DIM_KEY, 1},
+                          {index::INDEX_TYPE, index::INVERTED_INDEX_TYPE},
+                          {index::SCALAR_INDEX_ENGINE_VERSION, 2},
+                          {index::TANTIVY_INDEX_VERSION,
+                           index::TANTIVY_INDEX_LATEST_VERSION},
+                          {"is_text_match", "true"}};
+            if (manifest) {
+                auto physical_schema = std::make_shared<Schema>();
+                physical_schema->AddField(FieldMeta(FieldName("id"),
+                                                    FieldId(100),
+                                                    DataType::INT64,
+                                                    false,
+                                                    std::nullopt));
+                if (has_sibling) {
+                    physical_schema->AddField(FieldMeta::ParseFrom(sibling));
+                }
+                arrow::Int64Builder ids;
+                ASSERT_TRUE(ids.AppendValues({0, 1, 2, 3}).ok());
+                auto id_column = ids.Finish().ValueOrDie();
+                auto sibling_column = sibling_builder.Finish().ValueOrDie();
+                arrow::ArrayVector columns;
+                for (const auto id : physical_schema->get_field_ids()) {
+                    columns.push_back(id == FieldId(100) ? id_column
+                                                         : sibling_column);
+                }
+                auto batch = arrow::RecordBatch::Make(
+                    physical_schema->ConvertToLoonArrowSchema(),
+                    4,
+                    std::move(columns));
+                const auto version = test::WriteRecordBatchesToV3(
+                    physical_schema,
+                    path + "/source",
+                    {batch},
+                    test::GenerateColumnGroupPattern(physical_schema));
+                config[STORAGE_VERSION_KEY] = STORAGE_V3;
+                config[SEGMENT_MANIFEST_KEY] = nlohmann::json{
+                    {"base_path", path + "/source"},
+                    {"ver", version}}.dump();
+                auto props =
+                    std::make_shared<milvus_storage::api::Properties>();
+                milvus_storage::api::SetValue(
+                    *props, PROPERTY_FS_STORAGE_TYPE, LOON_FS_TYPE_LOCAL);
+                milvus_storage::api::SetValue(
+                    *props, PROPERTY_FS_ROOT_PATH, kLoonLocalFSRootPath);
+                ctx.set_loon_ffi_properties(props);
+            } else if (has_sibling) {
+                auto data =
+                    std::make_shared<FieldData<Array>>(DataType::ARRAY, true);
+                const uint8_t validity = 0x0b;
+                data->FillFieldData(sibling_rows.data(), &validity, 4, 0);
+                auto payload = std::make_shared<storage::PayloadReader>(data);
+                storage::InsertData insert(payload);
+                auto meta = ctx.fieldDataMeta;
+                meta.field_id = sibling.fieldid();
+                meta.field_schema = sibling;
+                insert.SetFieldDataMeta(meta);
+                insert.SetTimestamps(0, 100);
+                auto bytes = insert.Serialize(storage::StorageType::Remote);
+                ctx.chunkManagerPtr->Write(
+                    insert_path, bytes.data(), bytes.size());
+            }
+            indexbuilder::ScalarIndexCreator builder(
+                DataType::ARRAY, config, ctx);
+            ASSERT_NO_THROW(builder.Build());
+            auto stats = builder.Upload();
+            ASSERT_FALSE(stats->GetSerializedIndexFileInfo().empty());
+            std::vector<std::string> files;
+            for (const auto& file : stats->GetSerializedIndexFileInfo()) {
+                files.push_back(file.file_name);
+            }
+            Config load_config{{index::INDEX_FILES, files},
+                               {STATS_BASE_PATH_KEY, ctx.stats_base_path}};
+            index::TextMatchIndex loaded(ctx);
+            loaded.Load(load_config);
+            loaded.RegisterAnalyzer("milvus_tokenizer", "{}");
+            const auto documents = has_sibling ? 3 : 0;
+            EXPECT_EQ(loaded.Count(), documents);
+            EXPECT_TRUE(loaded.MatchQuery("missing", 1).none());
+            EXPECT_EQ(loaded.IsNull().count(), documents);
+            EXPECT_TRUE(loaded.IsNotNull().none());
+            if (has_sibling) {
+                auto manager =
+                    std::make_shared<storage::MemFileManagerImpl>(ctx);
+                config[INDEX_NUM_ROWS_KEY] = 5;
+                EXPECT_THROW(
+                    storage::CacheRawDataAndFillMissing(manager, config),
+                    SegcoreError);
+                if (!manifest) {
+                    config[INDEX_NUM_ROWS_KEY] = 4;
+                    ctx.struct_text_source->sibling_insert_files = {
+                        path + "/missing/9"};
+                    manager =
+                        std::make_shared<storage::MemFileManagerImpl>(ctx);
+                    EXPECT_THROW(
+                        storage::CacheRawDataAndFillMissing(manager, config),
+                        SegcoreError);
+                }
+            }
+            boost::filesystem::remove_all(path);
+        }
     }
 }
 
@@ -444,6 +588,7 @@ TEST(TextMatch, StructSourceRejectsUnknownMissingRowPositions) {
     field.set_name("reviews[body]");
     field.set_element_type(proto::schema::DataType::VarChar);
     field.set_nullable(true);
+    ctx.struct_text_source.emplace();
     std::vector<Array> rows;
     for (const auto* value : {"first", "last"}) {
         proto::schema::ScalarField array;

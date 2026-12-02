@@ -91,7 +91,6 @@ func TestEstimateSegmentFinalResourceUsesBinlogStatsAndTieredRatio(t *testing.T)
 		},
 		TextStatsLogs: map[int64]*datapb.TextIndexStats{
 			102: {MemorySize: 50, LogSize: 40},
-			104: {FieldID: 104, AllRowsNull: true},
 		},
 	}
 
@@ -137,7 +136,6 @@ func TestEstimateSegmentLoadingResourceAccountsForTantivyValidityBitmap(t *testi
 		NumOfRows: 65,
 		TextStatsLogs: map[int64]*datapb.TextIndexStats{
 			101: {FieldID: 101, MemorySize: 100},
-			102: {FieldID: 102, AllRowsNull: true},
 		},
 	}
 

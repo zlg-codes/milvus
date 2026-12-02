@@ -750,11 +750,6 @@ func updateStatsResultIfManifestMatches(ctx context.Context, segmentID, taskID i
 				mlog.Bool("segmentMissing", current == nil))
 			return modPack.Fail(errStatsResultDiscarded)
 		}
-		for _, stats := range result.GetTextStatsLogs() {
-			if stats.GetAllRowsNull() && current.GetManifestPath() != "" && result.GetBaseManifest() == "" {
-				return modPack.Fail(merr.WrapErrDataIntegrityMsg("all-null text stats result has no inspected source manifest"))
-			}
-		}
 		if result.GetBaseManifest() != "" && current.GetManifestPath() != result.GetBaseManifest() {
 			mlog.Info(ctx, "discard stale stats result",
 				mlog.FieldTaskID(taskID),

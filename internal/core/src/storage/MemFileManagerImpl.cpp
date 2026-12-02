@@ -31,6 +31,7 @@
 #include "common/EasyAssert.h"
 #include "common/FieldData.h"
 #include "common/FieldMeta.h"
+#include "common/Schema.h"
 #include "common/FieldDataInterface.h"
 #include "common/Types.h"
 #include "glog/logging.h"
@@ -59,6 +60,7 @@ MemFileManagerImpl::MemFileManagerImpl(
     plugin_context_ = fileManagerContext.plugin_context;
     stats_base_path_ = fileManagerContext.stats_base_path;
     storage_column_mappings_ = fileManagerContext.storage_column_mappings;
+    struct_text_source_ = fileManagerContext.struct_text_source;
 }
 
 bool
@@ -185,10 +187,80 @@ MemFileManagerImpl::CacheRawDataToMemory(const Config& config) {
     auto storage_version =
         index::GetValueFromConfig<int64_t>(config, STORAGE_VERSION_KEY)
             .value_or(0);
-    if (storage_version == STORAGE_V2 || storage_version == STORAGE_V3) {
-        return cache_raw_data_to_memory_storage_v2(config, array_type);
+    const bool packed =
+        storage_version == STORAGE_V2 || storage_version == STORAGE_V3;
+    auto result = packed
+                      ? cache_raw_data_to_memory_storage_v2(config, array_type)
+                      : cache_raw_data_to_memory_internal(config, array_type);
+    if (!result.empty() || !struct_text_source_.has_value() ||
+        !index::GetValueFromConfig<bool>(config, "is_text_match")
+             .value_or(false) ||
+        !FieldMeta::ParseFrom(field).is_struct_varchar()) {
+        return result;
     }
-    return cache_raw_data_to_memory_internal(config, array_type);
+    const auto expected_rows =
+        index::GetValueFromConfig<int64_t>(config, INDEX_NUM_ROWS_KEY)
+            .value_or(0);
+    AssertInfo(expected_rows >= 0, "negative struct text row count");
+    const auto& source = *struct_text_source_;
+    if (!source.sibling_field_schema.has_value()) {
+        for (int64_t offset = 0; offset < expected_rows;) {
+            const auto rows = std::min<int64_t>(65536, expected_rows - offset);
+            result.push_back(CreateMissingStructTextFieldData(field, rows));
+            offset += rows;
+        }
+        return result;
+    }
+    const auto& sibling_schema = *source.sibling_field_schema;
+    const auto sibling_meta = FieldMeta::ParseFrom(sibling_schema);
+    AssertInfo(
+        GetStructNameForArrayField(sibling_meta) ==
+                GetStructNameForArrayField(FieldMeta::ParseFrom(field)) &&
+            sibling_schema.fieldid() != field.fieldid(),
+        "struct text shape source is not a different child of the same struct");
+    auto sibling_field = field_meta_;
+    sibling_field.field_id = sibling_schema.fieldid();
+    sibling_field.field_schema = sibling_schema;
+    FileManagerContext context(sibling_field, index_meta_, rcm_, fs_);
+    context.loon_ffi_properties = loon_ffi_properties_;
+    context.plugin_context = plugin_context_;
+    context.storage_column_mappings = storage_column_mappings_;
+    MemFileManagerImpl sibling(context);
+    auto sibling_config = config;
+    sibling_config[INSERT_FILES_KEY] = source.sibling_insert_files;
+    sibling_config[DATA_TYPE_KEY] = sibling_meta.get_data_type();
+    sibling_config[ELEMENT_TYPE_KEY] = sibling_meta.get_element_type();
+    sibling_config[DIM_KEY] = IsVectorDataType(sibling_meta.get_data_type())
+                                  ? sibling_meta.get_dim()
+                                  : 1;
+    std::optional<proto::schema::TypeSchema> sibling_array_type;
+    if (sibling_meta.get_data_type() == DataType::ARRAY &&
+        sibling_meta.is_native_list_array()) {
+        sibling_array_type = sibling_meta.get_array_type_schema();
+    }
+    auto batches = packed ? sibling.cache_raw_data_to_memory_storage_v2(
+                                sibling_config, sibling_array_type)
+                          : sibling.cache_raw_data_to_memory_internal(
+                                sibling_config, sibling_array_type);
+    int64_t decoded_rows = 0;
+    for (const auto& batch : batches) {
+        if (batch->Length() >
+            static_cast<size_t>(expected_rows - decoded_rows)) {
+            ThrowInfo(DataFormatBroken,
+                      "struct text shape source decoded too many rows");
+        }
+        decoded_rows += batch->Length();
+        result.push_back(
+            CreateMissingStructTextFieldData(field, batch->Length(), batch));
+    }
+    if (decoded_rows != expected_rows) {
+        ThrowInfo(DataFormatBroken,
+                  "struct text shape source field {} decoded {} of {} rows",
+                  sibling_schema.fieldid(),
+                  decoded_rows,
+                  expected_rows);
+    }
+    return result;
 }
 
 std::vector<FieldDataPtr>

@@ -270,9 +270,6 @@ func (r *StatsResolver) textAndJSONIndexStatsWithBasePaths(includeAllJSON bool) 
 
 		switch prefix {
 		case "text_index":
-			if stat.Metadata[textIndexInvalidatedMetadataKey] == "true" {
-				continue
-			}
 			// For V3: extract basePath and convert to relative paths.
 			statBasePath := basePath + "/_stats/" + key
 			resolvedPaths := r.resolveStatPaths(stat.Paths)
@@ -292,17 +289,6 @@ func (r *StatsResolver) textAndJSONIndexStatsWithBasePaths(includeAllJSON bool) 
 			logSize, _ := strconv.ParseInt(stat.Metadata["log_size"], 10, 64)
 			memorySize, _ := strconv.ParseInt(stat.Metadata["memory_size"], 10, 64)
 			scalarVer, _ := strconv.ParseInt(stat.Metadata["current_scalar_index_version"], 10, 32)
-			allRowsNull := false
-			if value := stat.Metadata["all_rows_null"]; value != "" {
-				var err error
-				allRowsNull, err = strconv.ParseBool(value)
-				if err != nil {
-					return &StatsResultWithErr{err: merr.WrapErrDataIntegrityMsg("text index field %d has invalid all_rows_null metadata", fieldID)}
-				}
-			}
-			if allRowsNull && len(relativeFiles) != 0 {
-				return &StatsResultWithErr{err: merr.WrapErrDataIntegrityMsg("all-null text index field %d unexpectedly contains files", fieldID)}
-			}
 
 			textStats := &datapb.TextIndexStats{
 				FieldID:                   fieldID,
@@ -312,7 +298,6 @@ func (r *StatsResolver) textAndJSONIndexStatsWithBasePaths(includeAllJSON bool) 
 				LogSize:                   logSize,
 				MemorySize:                memorySize,
 				CurrentScalarIndexVersion: int32(scalarVer),
-				AllRowsNull:               allRowsNull,
 			}
 
 			existing, ok := textIndexedInfo[fieldID]

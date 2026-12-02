@@ -22,6 +22,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include <boost/filesystem/path.hpp>
 
@@ -59,6 +60,11 @@ NormalizePath(const boost::filesystem::path& path) {
     }
     return result;
 }
+
+struct StructTextIndexSource {
+    std::optional<proto::schema::FieldSchema> sibling_field_schema;
+    std::vector<std::string> sibling_insert_files;
+};
 
 struct FileManagerContext {
     FileManagerContext() : chunkManagerPtr(nullptr) {
@@ -125,6 +131,7 @@ struct FileManagerContext {
     std::shared_ptr<milvus_storage::api::Properties> loon_ffi_properties;
     std::string stats_base_path;
     StorageColumnMappings storage_column_mappings;
+    std::optional<StructTextIndexSource> struct_text_source;
 };
 
 #define FILEMANAGER_TRY try {

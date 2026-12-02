@@ -1355,18 +1355,6 @@ func (s *statsTaskSuite) TestSetJobInfoTextStatsResultManifestHandling() {
 		expectErr      error
 	}{
 		{
-			name:    "all_null_stale_proof",
-			current: currentManifest, base: oldManifest, result: resultManifest,
-			logs:           map[int64]*datapb.TextIndexStats{500: {FieldID: 500, BuildID: s.taskID, AllRowsNull: true}},
-			expectManifest: currentManifest, expectErr: errStatsResultStale,
-		},
-		{
-			name:    "all_null_fresh_result",
-			current: currentManifest, base: currentManifest, result: resultManifest,
-			logs:           map[int64]*datapb.TextIndexStats{500: {FieldID: 500, BuildID: s.taskID, AllRowsNull: true}},
-			expectManifest: resultManifest, expectStats: true, expectCatalog: true,
-		},
-		{
 			name:           "stale_result",
 			current:        currentManifest,
 			base:           oldManifest,

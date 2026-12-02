@@ -36,41 +36,6 @@ StripTextLogPrefix(const std::string& path, const std::string& base_prefix) {
 }
 }  // namespace
 
-TextMatchIndex::TextMatchIndex(int64_t all_null_element_count)
-    : last_commit_time_(stdclock::now()),
-      commit_interval_in_ms_(std::numeric_limits<int64_t>::max()),
-      all_null_count_(all_null_element_count) {
-    AssertInfo(all_null_element_count >= 0,
-               "negative struct text element count");
-}
-
-int64_t
-TextMatchIndex::Count() {
-    return all_null_count_ ? *all_null_count_
-                           : InvertedIndexTantivy<std::string>::Count();
-}
-
-const TargetBitmap
-TextMatchIndex::IsNull() {
-    return all_null_count_ ? TargetBitmap(*all_null_count_, true)
-                           : InvertedIndexTantivy<std::string>::IsNull();
-}
-
-TargetBitmap
-TextMatchIndex::IsNotNull() {
-    return all_null_count_ ? TargetBitmap(*all_null_count_)
-                           : InvertedIndexTantivy<std::string>::IsNotNull();
-}
-
-void
-TextMatchIndex::ComputeByteSize() {
-    if (all_null_count_) {
-        cached_byte_size_ = 0;
-        return;
-    }
-    InvertedIndexTantivy<std::string>::ComputeByteSize();
-}
-
 TextMatchIndex::TextMatchIndex(int64_t commit_interval_in_ms,
                                const char* unique_id,
                                const char* analyzer_name,
@@ -454,7 +419,7 @@ TextMatchIndex::RegisterAnalyzer(const char* analyzer_name,
 // the text-index query methods so the commit/reload logic lives in one place.
 TargetBitmap
 TextMatchIndex::PrepareBitset() {
-    if (!all_null_count_ && shouldTriggerCommit()) {
+    if (shouldTriggerCommit()) {
         Commit();
         Reload();
     }
@@ -466,9 +431,7 @@ TextMatchIndex::MatchQuery(const std::string& query,
                            uint32_t min_should_match) {
     tracer::AutoSpan span("TextMatchIndex::MatchQuery", tracer::GetRootSpan());
     TargetBitmap bitset = PrepareBitset();
-    if (!all_null_count_) {
-        wrapper_->match_query(query, min_should_match, &bitset);
-    }
+    wrapper_->match_query(query, min_should_match, &bitset);
     return bitset;
 }
 
@@ -477,9 +440,7 @@ TextMatchIndex::PhraseMatchQuery(const std::string& query, uint32_t slop) {
     tracer::AutoSpan span("TextMatchIndex::PhraseMatchQuery",
                           tracer::GetRootSpan());
     TargetBitmap bitset = PrepareBitset();
-    if (!all_null_count_) {
-        wrapper_->phrase_match_query(query, slop, &bitset);
-    }
+    wrapper_->phrase_match_query(query, slop, &bitset);
     return bitset;
 }
 
@@ -489,9 +450,7 @@ TextMatchIndex::FuzzyMatchQuery(const std::string& query,
     tracer::AutoSpan span("TextMatchIndex::FuzzyMatchQuery",
                           tracer::GetRootSpan());
     TargetBitmap bitset = PrepareBitset();
-    if (!all_null_count_) {
-        wrapper_->fuzzy_match_query(query, max_edit_distance, &bitset);
-    }
+    wrapper_->fuzzy_match_query(query, max_edit_distance, &bitset);
     return bitset;
 }
 

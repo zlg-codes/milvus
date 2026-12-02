@@ -449,6 +449,13 @@ CreateFieldDataFromDefaultValue(
     int64_t element_count,
     const std::optional<DefaultValueType>& default_value);
 
+// Reconstruct an absent text child using a present sibling's row validity and
+// element counts. With no sibling, the entire struct is absent (zero elements).
+FieldDataPtr
+CreateMissingStructTextFieldData(const proto::schema::FieldSchema& field,
+                                 int64_t rows,
+                                 const FieldDataPtr& sibling = nullptr);
+
 int64_t
 GetByteSizeOfFieldDatas(const std::vector<FieldDataPtr>& field_datas);
 
