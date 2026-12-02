@@ -32,6 +32,9 @@ TEST(FieldMetaTest, StructTextRequiresTrustedMarker) {
     field.set_name("reviews[body]");
     field.set_data_type(proto::schema::DataType::Array);
     field.set_element_type(proto::schema::DataType::VarChar);
+    auto* max_length = field.add_type_params();
+    max_length->set_key("max_length");
+    max_length->set_value("64");
     for (const auto* key : {"enable_match", "enable_analyzer"}) {
         auto* param = field.add_type_params();
         param->set_key(key);
