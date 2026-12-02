@@ -418,6 +418,68 @@ func (c *Client) GetCompactionState(ctx context.Context, option GetCompactionSta
 	return status, err
 }
 
+// parseCompactionPlans converts a GetCompactionStateWithPlans response into an
+// entity.CompactionPlans result.
+func parseCompactionPlans(resp *milvuspb.GetCompactionPlansResponse, compactionID int64, collectionName string) *entity.CompactionPlans {
+	result := &entity.CompactionPlans{
+		CompactionID:   compactionID,
+		CollectionName: collectionName,
+		State:          entity.CompactionState(resp.GetState()),
+	}
+	for _, info := range resp.GetMergeInfos() {
+		result.Plans = append(result.Plans, &entity.CompactionPlan{
+			Sources:       info.GetSources(),
+			Target:        info.GetTarget(),
+			Targets:       info.GetTargets(),
+			PlanID:        info.GetPlanId(),
+			TriggerID:     info.GetTriggerId(),
+			CollectionID:  info.GetCollectionId(),
+			PartitionID:   info.GetPartitionId(),
+			Channel:       info.GetChannel(),
+			Type:          entity.CompactionType(info.GetType()),
+			State:         entity.CompactionTaskState(info.GetState()),
+			FailureReason: info.GetFailureReason(),
+		})
+	}
+	return result
+}
+
+// GetCompactionPlans returns the compaction plans for a compaction job,
+// matching pymilvus's get_compaction_plans. Both pymilvus and this method wrap
+// the server's GetCompactionStateWithPlans RPC.
+func (c *Client) GetCompactionPlans(ctx context.Context, option GetCompactionPlansOption, callOptions ...grpc.CallOption) (*entity.CompactionPlans, error) {
+	req := option.Request()
+
+	var result *entity.CompactionPlans
+	err := c.callService(func(milvusService milvuspb.MilvusServiceClient) error {
+		resp, err := milvusService.GetCompactionStateWithPlans(ctx, req, callOptions...)
+		if err = merr.CheckRPCCall(resp, err); err != nil {
+			return err
+		}
+		result = parseCompactionPlans(resp, req.GetCompactionID(), req.GetCollectionName())
+		return nil
+	})
+	return result, err
+}
+
+// ListCompactionTasks returns the compaction tasks for a collection, matching
+// pymilvus's list_compaction_tasks. Both pymilvus and this method wrap the
+// server's GetCompactionStateWithPlans RPC.
+func (c *Client) ListCompactionTasks(ctx context.Context, option ListCompactionTasksOption, callOptions ...grpc.CallOption) (*entity.CompactionPlans, error) {
+	req := option.Request()
+
+	var result *entity.CompactionPlans
+	err := c.callService(func(milvusService milvuspb.MilvusServiceClient) error {
+		resp, err := milvusService.GetCompactionStateWithPlans(ctx, req, callOptions...)
+		if err = merr.CheckRPCCall(resp, err); err != nil {
+			return err
+		}
+		result = parseCompactionPlans(resp, req.GetCompactionID(), req.GetCollectionName())
+		return nil
+	})
+	return result, err
+}
+
 var targetSizeRegex = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)$`)
 
 // parseOptimizeTargetSize parses a target segment size string ("512MB", "1GB",

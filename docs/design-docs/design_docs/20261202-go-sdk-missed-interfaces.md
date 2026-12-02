@@ -65,8 +65,31 @@ func NewGetFlushAllStateOption(flushAllTs uint64) *getFlushAllStateOption
 func (c *Client) GetFlushAllState(ctx context.Context, option GetFlushAllStateOption, callOptions ...grpc.CallOption) (bool, error)
 ```
 
-Follow-up batches (tracked in issue #56297): `Optimize`,
-`GetCompactionPlans` / `ListCompactionTasks`, `AlterCollectionFunction`,
+```go
+// GetCompactionPlansOption / ListCompactionTasksOption, matching pymilvus.
+func NewGetCompactionPlansOption(compactionID int64) *getCompactionPlansOption
+func NewListCompactionTasksOption(collectionName string) *listCompactionTasksOption
+
+// GetCompactionPlans returns the compaction plans for a compaction job.
+func (c *Client) GetCompactionPlans(ctx context.Context, option GetCompactionPlansOption, callOptions ...grpc.CallOption) (*entity.CompactionPlans, error)
+
+// ListCompactionTasks returns the compaction tasks for a collection.
+func (c *Client) ListCompactionTasks(ctx context.Context, option ListCompactionTasksOption, callOptions ...grpc.CallOption) (*entity.CompactionPlans, error)
+
+// entity.CompactionPlans mirrors the pymilvus / C++ CompactionPlans result.
+type CompactionPlans struct {
+    CompactionID   int64
+    CollectionName string
+    State          CompactionState
+    Plans          []*CompactionPlan
+}
+```
+
+Both wrap the server's `GetCompactionStateWithPlans` RPC (the current proto has no
+`GetCompactionPlans` / `ListCompactionTasks` RPC), matching pymilvus which
+implements `get_compaction_plans` / `list_compaction_tasks` the same way.
+
+Follow-up batches (tracked in issue #56297): `AlterCollectionFunction`,
 `UpdateUser`, query-segment info, `DropCollectionFieldProperties`,
 `BatchDescribeCollections`, `TransferNode`.
 
@@ -98,7 +121,8 @@ Follow-up batches (tracked in issue #56297): `Optimize`,
 ## Implementation Status
 
 - [x] `Client.FlushAll` + `FlushAllTask` + `Client.GetFlushAllState` (PR #56298)
-- [x] `Client.Optimize` + `OptimizeTask` (PR #56298)
+- [x] `Client.Optimize` + `OptimizeTask` + `OptimizeResult` (PR #56298)
+- [x] `Client.GetCompactionPlans` + `Client.ListCompactionTasks` (PR #56298)
 - [ ] Follow-up interfaces tracked in issue #56297
 
 ## Test Plan

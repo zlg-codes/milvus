@@ -386,6 +386,48 @@ func NewGetCompactionStateOption(compactionID int64) *getCompactionStateOption {
 	}
 }
 
+// GetCompactionPlansOption is the option for Client.GetCompactionPlans.
+type GetCompactionPlansOption interface {
+	Request() *milvuspb.GetCompactionPlansRequest
+}
+
+type getCompactionPlansOption struct {
+	compactionID int64
+}
+
+func (opt *getCompactionPlansOption) Request() *milvuspb.GetCompactionPlansRequest {
+	return &milvuspb.GetCompactionPlansRequest{
+		CompactionID: opt.compactionID,
+	}
+}
+
+// NewGetCompactionPlansOption returns a GetCompactionPlansOption for the given
+// compaction job ID.
+func NewGetCompactionPlansOption(compactionID int64) *getCompactionPlansOption {
+	return &getCompactionPlansOption{compactionID: compactionID}
+}
+
+// ListCompactionTasksOption is the option for Client.ListCompactionTasks.
+type ListCompactionTasksOption interface {
+	Request() *milvuspb.GetCompactionPlansRequest
+}
+
+type listCompactionTasksOption struct {
+	collectionName string
+}
+
+func (opt *listCompactionTasksOption) Request() *milvuspb.GetCompactionPlansRequest {
+	return &milvuspb.GetCompactionPlansRequest{
+		CollectionName: opt.collectionName,
+	}
+}
+
+// NewListCompactionTasksOption returns a ListCompactionTasksOption for the
+// given collection.
+func NewListCompactionTasksOption(collectionName string) *listCompactionTasksOption {
+	return &listCompactionTasksOption{collectionName: collectionName}
+}
+
 // FlushAllOption is the option for Client.FlushAll.
 type FlushAllOption interface {
 	Request() *milvuspb.FlushAllRequest

@@ -477,6 +477,96 @@ func (s *MaintenanceSuite) TestOptimize() {
 	})
 }
 
+func (s *MaintenanceSuite) TestGetCompactionPlans() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	s.Run("success", func() {
+		s.resetMock()
+		s.mock.EXPECT().GetCompactionStateWithPlans(mock.Anything, mock.Anything).Return(&milvuspb.GetCompactionPlansResponse{
+			Status: merr.Success(),
+			State:  commonpb.CompactionState_Completed,
+			MergeInfos: []*milvuspb.CompactionMergeInfo{
+				{
+					Sources:      []int64{1, 2},
+					Target:       3,
+					Targets:      []int64{3},
+					PlanId:       10,
+					TriggerId:    20,
+					CollectionId: 100,
+					Channel:      "ch",
+					Type:         commonpb.CompactionType_CompactionTypeMajor,
+					State:        commonpb.CompactionTaskState_CompactionTaskStateCompleted,
+				},
+			},
+		}, nil).Once()
+
+		result, err := s.client.GetCompactionPlans(ctx, NewGetCompactionPlansOption(42))
+		s.NoError(err)
+		s.Require().NotNil(result)
+		s.EqualValues(42, result.CompactionID)
+		s.Equal(entity.CompactionState(commonpb.CompactionState_Completed), result.State)
+		s.Len(result.Plans, 1)
+		s.Equal([]int64{1, 2}, result.Plans[0].Sources)
+		s.EqualValues(3, result.Plans[0].Target)
+		s.EqualValues(10, result.Plans[0].PlanID)
+		s.EqualValues(20, result.Plans[0].TriggerID)
+		s.EqualValues(100, result.Plans[0].CollectionID)
+		s.Equal("ch", result.Plans[0].Channel)
+		s.Equal(entity.CompactionType(commonpb.CompactionType_CompactionTypeMajor), result.Plans[0].Type)
+		s.Equal(entity.CompactionTaskState(commonpb.CompactionTaskState_CompactionTaskStateCompleted), result.Plans[0].State)
+	})
+
+	s.Run("failure", func() {
+		s.resetMock()
+		s.mock.EXPECT().GetCompactionStateWithPlans(mock.Anything, mock.Anything).Return(nil, merr.WrapErrServiceInternal("mocked")).Once()
+
+		_, err := s.client.GetCompactionPlans(ctx, NewGetCompactionPlansOption(42))
+		s.Error(err)
+	})
+}
+
+func (s *MaintenanceSuite) TestListCompactionTasks() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	s.Run("success", func() {
+		s.resetMock()
+		s.mock.EXPECT().GetCompactionStateWithPlans(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req *milvuspb.GetCompactionPlansRequest) (*milvuspb.GetCompactionPlansResponse, error) {
+			s.Equal("test_coll", req.GetCollectionName())
+			return &milvuspb.GetCompactionPlansResponse{
+				Status: merr.Success(),
+				State:  commonpb.CompactionState_Executing,
+				MergeInfos: []*milvuspb.CompactionMergeInfo{
+					{
+						Sources:       []int64{5},
+						Target:        6,
+						FailureReason: "no-reason",
+					},
+				},
+			}, nil
+		})
+
+		result, err := s.client.ListCompactionTasks(ctx, NewListCompactionTasksOption("test_coll"))
+		s.NoError(err)
+		s.Require().NotNil(result)
+		s.Equal("test_coll", result.CollectionName)
+		s.Equal(entity.CompactionState(commonpb.CompactionState_Executing), result.State)
+		s.Len(result.Plans, 1)
+		s.Equal([]int64{5}, result.Plans[0].Sources)
+		s.EqualValues(6, result.Plans[0].Target)
+		s.Equal("no-reason", result.Plans[0].FailureReason)
+	})
+
+	s.Run("failure", func() {
+		s.resetMock()
+		s.mock.EXPECT().GetCompactionStateWithPlans(mock.Anything, mock.Anything).Return(nil, merr.WrapErrServiceInternal("mocked")).Once()
+
+		_, err := s.client.ListCompactionTasks(ctx, NewListCompactionTasksOption("test_coll"))
+		s.Error(err)
+	})
+}
+
 func (s *MaintenanceSuite) TestRefreshLoad() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
