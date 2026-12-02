@@ -934,9 +934,8 @@ func separateLoadInfoV2(loadInfo *querypb.SegmentLoadInfo, schema *schemapb.Coll
 
 	unindexedTextFields := make(map[int64]struct{})
 	for _, field := range typeutil.GetAllFieldSchemas(schema) {
-		h := typeutil.CreateFieldSchemaHelper(field)
 		_, textIndexExist := textIndexedInfo[field.GetFieldID()]
-		if h.EnableMatch() && !textIndexExist {
+		if typeutil.IsTextMatchEnabled(field) && !textIndexExist {
 			unindexedTextFields[field.GetFieldID()] = struct{}{}
 		}
 	}

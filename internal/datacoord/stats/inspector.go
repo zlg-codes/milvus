@@ -299,8 +299,7 @@ func (si *Inspector) triggerJSONKeyIndexStatsTask() {
 		}
 		needTriggerFieldIDs := make([]UniqueID, 0)
 		for _, field := range collection.Schema.GetFields() {
-			h := typeutil.CreateFieldSchemaHelper(field)
-			if h.EnableJSONKeyStatsIndex() && Params.CommonCfg.EnabledJSONKeyStats.GetAsBool() {
+			if typeutil.IsJSONType(field.GetDataType()) && Params.CommonCfg.EnabledJSONKeyStats.GetAsBool() {
 				needTriggerFieldIDs = append(needTriggerFieldIDs, field.GetFieldID())
 			}
 		}
@@ -515,12 +514,10 @@ func statsTaskFieldIDs(schema *schemapb.CollectionSchema, subJobType indexpb.Sta
 	switch subJobType {
 	case indexpb.StatsSubJob_JsonKeyIndexJob:
 		predicate = func(field *schemapb.FieldSchema) bool {
-			return typeutil.CreateFieldSchemaHelper(field).EnableJSONKeyStatsIndex()
+			return typeutil.IsJSONType(field.GetDataType())
 		}
 	case indexpb.StatsSubJob_TextIndexJob:
-		predicate = func(field *schemapb.FieldSchema) bool {
-			return schemautil.BuildTextStats(field)
-		}
+		predicate = schemautil.BuildTextStats
 	default:
 		return nil
 	}
