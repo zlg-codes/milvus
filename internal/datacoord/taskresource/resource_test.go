@@ -196,12 +196,13 @@ func TestStatsTargetFields(t *testing.T) {
 		ID: 1, NumOfRows: 1000,
 		Binlogs: []*datapb.FieldBinlog{
 			{FieldID: 102, Binlogs: []*datapb.Binlog{{MemorySize: 7000}}},
+			{FieldID: 108, Binlogs: []*datapb.Binlog{{MemorySize: 2000}}},
 			{FieldID: 104, Binlogs: []*datapb.Binlog{{MemorySize: 9000}}},
 			{FieldID: 105, Binlogs: []*datapb.Binlog{{MemorySize: 1000}}},
 		},
 		Stats: &datapb.Statistics{InsertBinlogSize: 100000},
 	}}
-	assert.Equal(t, int64(7000), StatsInputSize(segment, schema, indexpb.StatsSubJob_TextIndexJob))
+	assert.Equal(t, int64(9000), StatsInputSize(segment, schema, indexpb.StatsSubJob_TextIndexJob))
 	assert.Equal(t, int64(10000), StatsInputSize(segment, schema, indexpb.StatsSubJob_JsonKeyIndexJob))
 	assert.Equal(t, int64(100000), StatsInputSize(segment, schema, indexpb.StatsSubJob_Sort))
 	assert.Equal(t, int64(100000), StatsInputSize(segment, nil, indexpb.StatsSubJob_TextIndexJob))
