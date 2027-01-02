@@ -80,6 +80,10 @@ func (c *Core) broadcastAlterCollectionForAlterCollection(ctx context.Context, r
 	}
 	defer broadcaster.Close()
 
+	if err := validateAlterCollectionTargetID(ctx, req, coll); err != nil {
+		return err
+	}
+
 	if err := validateCollectionLoadedForAlterProperties(ctx, coll.CollectionID, req.GetCollectionName(), req.GetProperties(), req.GetDeleteKeys()); err != nil {
 		return err
 	}
@@ -354,6 +358,23 @@ func validateCollectionLoadedForAlterFieldProperties(
 	return merr.WrapErrCollectionLoaded(collectionName, "can not drop collection field properties if collection loaded")
 }
 
+func validateAlterCollectionTargetID(ctx context.Context, req *milvuspb.AlterCollectionRequest, coll *model.Collection) error {
+	if req.GetCollectionID() != 0 && req.GetCollectionID() != coll.CollectionID {
+		mlog.Warn(ctx, "reject alter collection due to target collection ID mismatch",
+			mlog.FieldCollectionName(req.GetCollectionName()),
+			mlog.Int64("requestCollectionID", req.GetCollectionID()),
+			mlog.Int64("lockedCollectionID", coll.CollectionID),
+		)
+		return merr.WrapErrServiceUnavailableMsg(
+			"collection target changed for %s: request collection id %d does not match locked collection id %d",
+			req.GetCollectionName(),
+			req.GetCollectionID(),
+			coll.CollectionID,
+		)
+	}
+	return nil
+}
+
 // broadcastAlterCollectionForAlterDynamicField broadcasts the put collection message for alter dynamic field.
 func (c *Core) broadcastAlterCollectionForAlterDynamicField(ctx context.Context, req *milvuspb.AlterCollectionRequest, targetValue bool) error {
 	if len(req.GetProperties()) != 1 {
@@ -362,6 +383,9 @@ func (c *Core) broadcastAlterCollectionForAlterDynamicField(ctx context.Context,
 
 	coll, err := c.meta.GetCollectionByName(ctx, req.GetDbName(), req.GetCollectionName(), typeutil.MaxTimestamp, false)
 	if err != nil {
+		return err
+	}
+	if err := validateAlterCollectionTargetID(ctx, req, coll); err != nil {
 		return err
 	}
 	if coll.EnableDynamicField == targetValue {
@@ -373,14 +397,13 @@ func (c *Core) broadcastAlterCollectionForAlterDynamicField(ctx context.Context,
 		}
 	}
 
-	broadcaster, err := c.startBroadcastWithCollectionLock(ctx, req.GetDbName(), coll.Name)
+	broadcaster, coll, err := c.startBroadcastWithAliasOrCollectionLockAndGetCollection(ctx, req.GetDbName(), req.GetCollectionName())
 	if err != nil {
 		return err
 	}
 	defer broadcaster.Close()
 
-	coll, err = c.meta.GetCollectionByName(ctx, req.GetDbName(), req.GetCollectionName(), typeutil.MaxTimestamp, false)
-	if err != nil {
+	if err := validateAlterCollectionTargetID(ctx, req, coll); err != nil {
 		return err
 	}
 	if coll.EnableDynamicField == targetValue {
